@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+require_once __DIR__ . '/../core/mailer.php';
+
 function unitik_pg_bool(mixed $value): bool
 {
     return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
@@ -13,31 +15,10 @@ function unitik_qr_secret(): string
         return $cached;
     }
 
-    $fromEnv = $_ENV['UNITIK_QR_SECRET'] ?? getenv('UNITIK_QR_SECRET');
-    if (is_string($fromEnv) && trim($fromEnv) !== '') {
-        $cached = trim($fromEnv);
+    $fromEnv = unitik_env('UNITIK_QR_SECRET');
+    if ($fromEnv !== '') {
+        $cached = $fromEnv;
         return $cached;
-    }
-
-    $envPath = dirname(__DIR__, 2) . '/.env';
-    if (is_file($envPath) && is_readable($envPath)) {
-        $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if (is_array($lines)) {
-            foreach ($lines as $line) {
-                $trimmed = trim($line);
-                if ($trimmed === '' || str_starts_with($trimmed, '#')) {
-                    continue;
-                }
-                if (str_starts_with($trimmed, 'UNITIK_QR_SECRET=')) {
-                    $val = trim(substr($trimmed, strlen('UNITIK_QR_SECRET=')));
-                    $val = trim($val, "\"'");
-                    if ($val !== '') {
-                        $cached = $val;
-                        return $cached;
-                    }
-                }
-            }
-        }
     }
 
     $cached = 'unitik-local-dev-hmac-secret-change-in-prod';
@@ -99,6 +80,39 @@ function unitik_verify_ticket_signature(string $ticketCode, string $eventId, str
     $expectedSig = $expectedParts[2] ?? '';
 
     return $expectedSig !== '' && hash_equals($expectedSig, strtoupper(trim($providedSig)));
+}
+
+/**
+ * Fire-and-forget telemetry push to the GoLang Radar microservice.
+ *
+ * @param array<string, mixed> $event
+ */
+function unitik_emit_radar_telemetry(array $event): void
+{
+    $baseUrl = rtrim(unitik_env('UNITIK_RADAR_URL', 'http://127.0.0.1:8002'), '/');
+    if ($baseUrl === '') {
+        return;
+    }
+
+    $json = json_encode($event, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+        return;
+    }
+
+    try {
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'POST',
+                'header' => "Content-Type: application/json\r\nContent-Length: " . strlen($json) . "\r\n",
+                'content' => $json,
+                'timeout' => 0.35,
+                'ignore_errors' => true,
+            ],
+        ]);
+        @file_get_contents($baseUrl . '/ingest', false, $context);
+    } catch (Throwable) {
+        // Never block ticket booking or gate admission if Radar is offline
+    }
 }
 
 /**
