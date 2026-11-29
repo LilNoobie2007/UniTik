@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""
+UniTik Pass Engine Microservice (Milestone 11)
+Renders high-DPI printable Editorial Ticket Stub PNGs with embedded HMAC-SHA256 QR codes.
+"""
+
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+import json
+import os
+from typing import Any
+
+from PIL import Image, ImageDraw, ImageFont
+import qrcode
+
+PAPER_BG = "#F6F4EF"
+SURFACE_BG = "#FFFFFF"
+INK_FG = "#111111"
+MUTED_FG = "#5A5751"
+LINE_FG = "#D6D1C7"
+ACCENT_RED = "#E63B19"
+STAMP_GREEN = "#15803D"
+
+
+def load_font(candidates: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path in candidates:
+        if os.path.isfile(path):
+            try:
+                return ImageFont.truetype(path, size=size)
+            except OSError:
+                continue
+    return ImageFont.load_default()
+
+
+SANS_BOLD = [
+    r"C:\Windows\Fonts\arialbd.ttf",
+    r"C:\Windows\Fonts\segoeuib.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+SANS_REG = [
+    r"C:\Windows\Fonts\arial.ttf",
+    r"C:\Windows\Fonts\segoeui.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
+MONO_BOLD = [
+    r"C:\Windows\Fonts\consolab.ttf",
+    r"C:\Windows\Fonts\lucon.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+]
+MONO_REG = [
+    r"C:\Windows\Fonts\consola.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+]
+
+
+def parse_when(raw_date: str) -> tuple[str, str, str, str]:
+    if not raw_date:
+        return ("TBA", "--", "TBA", "Date to be announced")
+    try:
+        cleaned = raw_date.replace("Z", "+00:00")
+        dt = datetime.fromisoformat(cleaned)
+        return (
+            dt.strftime("%b").upper(),
+            dt.strftime("%d"),
+            dt.strftime("%I:%M %p").lstrip("0"),
+            dt.strftime("%a, %d %b %Y · ") + dt.strftime("%I:%M %p").lstrip("0"),
+        )
+    except ValueError:
+        return ("PASS", "01", "GATE", raw_date[:32])
+
+
+def format_price(raw_price: Any) -> str:
+    try:
+        val = float(raw_price)
+        if val <= 0:
+            return "FREE"
+        return f"INR {val:.0f}" if val.is_integer() else f"INR {val:.2f}"
+    except (TypeError, ValueError):
+        return "FREE"
+
+
+def truncate_text(draw: ImageDraw.ImageDraw, text: str, font: Any, max_width: int) -> str:
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    ellipsis = "..."
+    trimmed = text
+    while len(trimmed) > 1 and draw.textlength(trimmed + ellipsis, font=font) > max_width:
+        trimmed = trimmed[:-1]
+    return trimmed.rstrip() + ellipsis
+
+
+def render_ticket_png(payload: dict[str, Any]) -> bytes:
+    width, height = 1200, 460
+    img = Image.new("RGB", (width, height), PAPER_BG)
+    draw = ImageDraw.Draw(img)
+
+    # Outer editorial card border + drop shadow
+    draw.rectangle([18, 18, width - 10, height - 10], fill=INK_FG)
+    draw.rectangle([12, 12, width - 18, height - 18], fill=SURFACE_BG, outline=INK_FG, width=3)
+
+    # Left ink date spine
+    spine_x1, spine_y1, spine_x2, spine_y2 = 12, 12, 168, height - 18
+    draw.rectangle([spine_x1, spine_y1, spine_x2, spine_y2], fill=INK_FG)
+
+    month_str, day_str, time_str, full_when = parse_when(str(payload.get("event_date", "")))
+
+    f_spine_sm = load_font(MONO_BOLD, 18)
+    f_spine_day = load_font(SANS_BOLD, 68)
+    f_mono_xs = load_font(MONO_BOLD, 14)
+    f_mono_sm = load_font(MONO_REG, 16)
+    f_mono_code = load_font(MONO_BOLD, 20)
+    f_title = load_font(SANS_BOLD, 38)
+    f_meta = load_font(SANS_REG, 20)
+    f_meta_bold = load_font(SANS_BOLD, 20)
+
+    # Center text inside left spine
+    m_w = draw.textlength(month_str, font=f_spine_sm)
+    draw.text((spine_x1 + (156 - m_w) / 2, 118), month_str, fill=PAPER_BG, font=f_spine_sm)
+
+    d_w = draw.textlength(day_str, font=f_spine_day)
+    draw.text((spine_x1 + (156 - d_w) / 2, 162), day_str, fill=SURFACE_BG, font=f_spine_day)
+
+    t_w = draw.textlength(time_str, font=f_spine_sm)
+    draw.text((spine_x1 + (156 - t_w) / 2, 266), time_str, fill=ACCENT_RED, font=f_spine_sm)
+
+    # Perforated vertical divider before right QR stub
+    stub_x = 835
+    for y in range(28, height - 28, 16):
+        draw.line([(stub_x, y), (stub_x, min(y + 8, height - 28))], fill=LINE_FG, width=3)
+
+    # Semicircular ticket notches at top & bottom of perforation
+    draw.pieslice([stub_x - 16, -4, stub_x + 16, 28], start=0, end=180, fill=PAPER_BG, outline=INK_FG, width=3)
+    draw.pieslice([stub_x - 16, height - 34, stub_x + 16, height - 2], start=180, end=360, fill=PAPER_BG, outline=INK_FG, width=3)
+
+    # Main middle ticket body
+    body_x = 204
+    max_body_w = stub_x - body_x - 28
+
+    tier_name = str(payload.get("tier_name") or "General Admission").upper()
+    price_label = format_price(payload.get("tier_price", 0))
+    header_tag = f"UNITIK PASS  ·  {tier_name}  ·  {price_label}"
+    draw.text((body_x, 42), truncate_text(draw, header_tag, f_mono_xs, max_body_w - 150), fill=MUTED_FG, font=f_mono_xs)
+
+    is_scanned = bool(payload.get("is_scanned", False))
+    badge_text = "CHECKED IN" if is_scanned else "CONFIRMED"
+    badge_color = ACCENT_RED if is_scanned else STAMP_GREEN
+    badge_w = int(draw.textlength(badge_text, font=f_mono_xs)) + 22
+    badge_x1 = stub_x - 26 - badge_w
+    draw.rectangle([badge_x1, 36, badge_x1 + badge_w, 66], outline=badge_color, width=2)
+    draw.text((badge_x1 + 11, 43), badge_text, fill=badge_color, font=f_mono_xs)
+
+    title = str(payload.get("title") or "Campus Event")
+    draw.text((body_x, 92), truncate_text(draw, title, f_title, max_body_w), fill=INK_FG, font=f_title)
+
+    holder_name = str(payload.get("holder_name") or "Verified Student")
+    venue = str(payload.get("venue") or "To be announced")
+
+    draw.text((body_x, 168), "HOLDER:", fill=MUTED_FG, font=f_mono_xs)
+    draw.text((body_x + 92, 164), truncate_text(draw, holder_name, f_meta_bold, max_body_w - 92), fill=INK_FG, font=f_meta_bold)
+
+    draw.text((body_x, 210), "VENUE:", fill=MUTED_FG, font=f_mono_xs)
+    draw.text((body_x + 92, 206), truncate_text(draw, venue, f_meta, max_body_w - 92), fill=INK_FG, font=f_meta)
+
+    draw.text((body_x, 252), "WHEN:", fill=MUTED_FG, font=f_mono_xs)
+    draw.text((body_x + 92, 248), truncate_text(draw, full_when, f_meta, max_body_w - 92), fill=INK_FG, font=f_meta)
+
+    # Bottom footer strip inside main body
+    draw.line([(body_x, 322), (stub_x - 26, 322)], fill=LINE_FG, width=2)
+    draw.text((body_x, 344), "CRYPTOGRAPHICALLY SIGNED · HMAC-SHA256", fill=STAMP_GREEN, font=f_mono_xs)
+    draw.text(
+        (body_x, 372),
+        "Single-entry anti-passback enforced at campus gate.",
+        fill=MUTED_FG,
+        font=f_mono_sm,
+    )
+
+    # Right QR stub
+    ticket_code = str(payload.get("ticket_code") or "").upper()
+    qr_payload = str(payload.get("qr_token") or ticket_code)
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=8,
+        border=2,
+    )
+    qr.add_data(qr_payload)
+    qr.make(fit=True)
+    qr_img = qr.make_image(fill_color=INK_FG, back_color=SURFACE_BG).convert("RGB")
+    qr_size = 248
+    qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.NEAREST)
+
+    stub_center_x = stub_x + (width - 18 - stub_x) // 2
+    qr_x = stub_center_x - qr_size // 2
+    qr_y = 44
+
+    draw.rectangle([qr_x - 8, qr_y - 8, qr_x + qr_size + 8, qr_y + qr_size + 8], fill=SURFACE_BG, outline=INK_FG, width=2)
+    img.paste(qr_img, (qr_x, qr_y))
+
+    label_str = "MANUAL PASS CODE"
+    lw = draw.textlength(label_str, font=f_mono_xs)
+    draw.text((stub_center_x - lw / 2, 322), label_str, fill=MUTED_FG, font=f_mono_xs)
+
+    cw = draw.textlength(ticket_code, font=f_mono_code)
+    draw.text((stub_center_x - cw / 2, 348), ticket_code, fill=INK_FG, font=f_mono_code)
+
+    admit_str = "ADMIT ONE"
+    aw = draw.textlength(admit_str, font=f_mono_xs)
+    draw.text((stub_center_x - aw / 2, 386), admit_str, fill=ACCENT_RED, font=f_mono_xs)
+
+    buf = BytesIO()
+    img.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+class EngineHandler(BaseHTTPRequestHandler):
+    def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        raw = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        if self.path == "/health":
+            self._send_json(200, {"ok": True, "service": "unitik-engine", "renderer": "pillow"})
+            return
+        self._send_json(404, {"ok": False, "error": "Not found"})
+
+    def do_POST(self) -> None:
+        if self.path != "/render-pass":
+            self._send_json(404, {"ok": False, "error": "Not found"})
+            return
+
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 65536:
+            self._send_json(400, {"ok": False, "error": "Invalid JSON body size"})
+            return
+
+        try:
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(body, dict) or not body.get("ticket_code"):
+                self._send_json(400, {"ok": False, "error": "ticket_code is required"})
+                return
+            png_bytes = render_ticket_png(body)
+        except Exception as exc:
+            self._send_json(500, {"ok": False, "error": f"Render failed: {exc}"})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(png_bytes)))
+        self.end_headers()
+        self.wfile.write(png_bytes)
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        print(f"[unitik-engine] {self.address_string()} - {fmt % args}")
+
+
+def main() -> None:
+    host = os.environ.get("ENGINE_HOST", "127.0.0.1")
+    port = int(os.environ.get("ENGINE_PORT", "8001"))
+    server = ThreadingHTTPServer((host, port), EngineHandler)
+    print(f"[unitik-engine] Listening on http://{host}:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
