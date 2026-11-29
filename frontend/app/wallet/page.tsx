@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Clock,
+  Download,
   Expand,
   Mail,
   MapPin,
@@ -74,6 +75,10 @@ type NoticeBanner = {
   text: string;
 };
 
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost/UniTik/backend"
+).replace(/\/+$/, "");
+
 function failureMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   return "The campus server didn't answer.";
@@ -119,6 +124,7 @@ export default function WalletPage() {
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
   const [bookingId, setBookingId] = useState("");
   const [emailingCode, setEmailingCode] = useState("");
+  const [downloadingCode, setDownloadingCode] = useState("");
   const [activePass, setActivePass] = useState<Pass | null>(null);
   const syncInFlightRef = useRef(false);
 
@@ -138,7 +144,7 @@ export default function WalletPage() {
         return fresh ?? current;
       });
     } catch {
-      // Silent background sync: ignore transient network hiccups
+      // Silent background sync
     } finally {
       syncInFlightRef.current = false;
     }
@@ -292,6 +298,55 @@ export default function WalletPage() {
     }
   }
 
+  async function downloadStub(ticketCode: string) {
+    setDownloadingCode(ticketCode);
+    setPageError("");
+    setNotice(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/tickets/download_pass.php?ticket_code=${encodeURIComponent(ticketCode)}`,
+        {
+          method: "GET",
+          credentials: "include",
+        }
+      );
+
+      if (!res.ok) {
+        let message = "Pass stub could not be downloaded.";
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) message = errJson.error;
+        } catch {
+          // Keep default error message
+        }
+        throw new ApiError(res.status, message);
+      }
+
+      const renderer = res.headers.get("X-Pass-Renderer");
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = blobUrl;
+      anchor.download = `UniTik-Pass-${ticketCode}.png`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(blobUrl);
+
+      setNotice({
+        kind: "ok",
+        text:
+          renderer === "python-engine"
+            ? `Downloaded high-DPI PNG pass stub (${ticketCode}) via Python Engine.`
+            : `Downloaded PNG pass stub (${ticketCode}).`,
+      });
+    } catch (err) {
+      setPageError(failureMessage(err));
+    } finally {
+      setDownloadingCode("");
+    }
+  }
+
   const heldCounts = tickets.reduce((acc, t) => {
     acc[t.event_id] = (acc[t.event_id] || 0) + 1;
     return acc;
@@ -375,7 +430,6 @@ export default function WalletPage() {
 
       {!isLoading && authStatus === "authenticated" && user?.role === "student" ? (
         <div className="mt-4 space-y-14">
-          {/* Editorial Header + Monospace KPI Strip */}
           <div className="flex flex-col gap-8 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
             <div>
               <h1 className="font-display text-4xl font-bold leading-none tracking-tight text-fg md:text-5xl">
@@ -423,7 +477,7 @@ export default function WalletPage() {
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <Mail
+                <CheckCircle2
                   className={`h-4 w-4 shrink-0 ${
                     notice.kind === "ok" ? "text-stamp" : "text-fg"
                   }`}
@@ -452,7 +506,6 @@ export default function WalletPage() {
             </div>
           ) : null}
 
-          {/* Section 1: Booked Passes */}
           <div>
             <div className="flex items-baseline justify-between border-b border-line pb-3">
               <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
@@ -472,6 +525,7 @@ export default function WalletPage() {
               <ul className="mt-6 grid gap-6 md:grid-cols-2">
                 {tickets.map((ticket) => {
                   const isEmailing = emailingCode === ticket.ticket_code;
+                  const isDownloading = downloadingCode === ticket.ticket_code;
                   return (
                     <li
                       key={ticket.ticket_code}
@@ -479,7 +533,6 @@ export default function WalletPage() {
                         ticket.is_scanned ? "opacity-80" : ""
                       }`}
                     >
-                      {/* Upper Pass Info */}
                       <div className="p-6">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
@@ -515,7 +568,6 @@ export default function WalletPage() {
                         </div>
                       </div>
 
-                      {/* Perforated Tear Line with Side Notches */}
                       <div className="relative flex items-center">
                         <span
                           aria-hidden="true"
@@ -528,7 +580,6 @@ export default function WalletPage() {
                         />
                       </div>
 
-                      {/* Lower QR Stub — Encodes HMAC-SHA256 Signed QR Token */}
                       <div className="flex flex-col items-center justify-between gap-5 p-6 sm:flex-row">
                         <div className="rounded-sm border border-[#111111] bg-white p-3">
                           <QRCodeCanvas
@@ -578,6 +629,16 @@ export default function WalletPage() {
 
                             <button
                               type="button"
+                              disabled={isDownloading}
+                              onClick={() => void downloadStub(ticket.ticket_code)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:border-fg disabled:opacity-50"
+                            >
+                              <Download className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                              {isDownloading ? "Rendering…" : "Download Stub"}
+                            </button>
+
+                            <button
+                              type="button"
                               disabled={isEmailing}
                               onClick={() => void emailPass(ticket.ticket_code)}
                               className="inline-flex h-9 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:border-fg disabled:opacity-50"
@@ -595,7 +656,6 @@ export default function WalletPage() {
             )}
           </div>
 
-          {/* Section 2: Available Campus Events with Tier Selection */}
           <div>
             <div className="flex items-baseline justify-between border-b border-line pb-3">
               <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
@@ -844,7 +904,7 @@ export default function WalletPage() {
               </p>
             </div>
 
-            <div className="mt-4 flex items-center justify-between border-t border-dashed border-line pt-4">
+            <div className="mt-4 flex items-center justify-between gap-2 border-t border-dashed border-line pt-4">
               {activePass.is_scanned ? (
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-accent">
                   <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
@@ -857,13 +917,24 @@ export default function WalletPage() {
                 </span>
               )}
 
-              <button
-                type="button"
-                onClick={() => setActivePass(null)}
-                className="border border-fg bg-bg px-3.5 py-1.5 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
-              >
-                Close
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={downloadingCode === activePass.ticket_code}
+                  onClick={() => void downloadStub(activePass.ticket_code)}
+                  className="inline-flex items-center gap-1 border border-fg bg-accent px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivePass(null)}
+                  className="border border-fg bg-bg px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>
