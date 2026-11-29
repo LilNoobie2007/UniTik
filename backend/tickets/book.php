@@ -4,6 +4,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/../core/security.php';
 require_once __DIR__ . '/../core/db.php';
 require_once __DIR__ . '/common.php';
+require_once __DIR__ . '/email_template.php';
 
 $body = unitik_bootstrap();
 unitik_require_method('POST');
@@ -177,11 +178,15 @@ try {
 
     $pdo->commit();
 
+    $ticketPayload = unitik_ticket_payload($row);
+    $mailResult = unitik_send_ticket_email($student, $ticketPayload);
     $nextSold = $soldCount + 1;
 
     unitik_json(201, [
         'ok' => true,
-        'ticket' => unitik_ticket_payload($row),
+        'ticket' => $ticketPayload,
+        'email_sent' => $mailResult['ok'],
+        'email_error' => $mailResult['error'],
         'tier' => [
             'id' => $lockedTierId,
             'name' => (string) $tierRow['name'],
