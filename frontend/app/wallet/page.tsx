@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Expand,
+  Mail,
   MapPin,
   ShieldAlert,
   ShieldCheck,
@@ -56,6 +57,8 @@ type Pass = {
 type BookResponse = {
   ok: true;
   ticket: Pass;
+  email_sent?: boolean;
+  email_error?: string | null;
   tier?: {
     id: string;
     name: string;
@@ -64,6 +67,11 @@ type BookResponse = {
     sold: number;
     remaining: number;
   };
+};
+
+type NoticeBanner = {
+  kind: "ok" | "warn";
+  text: string;
 };
 
 function failureMessage(err: unknown): string {
@@ -108,7 +116,9 @@ export default function WalletPage() {
   const [selectedTiers, setSelectedTiers] = useState<Record<string, string>>({});
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
+  const [notice, setNotice] = useState<NoticeBanner | null>(null);
   const [bookingId, setBookingId] = useState("");
+  const [emailingCode, setEmailingCode] = useState("");
   const [activePass, setActivePass] = useState<Pass | null>(null);
   const syncInFlightRef = useRef(false);
 
@@ -206,6 +216,7 @@ export default function WalletPage() {
   async function book(eventId: string, tierId: string) {
     setBookingId(eventId);
     setPageError("");
+    setNotice(null);
     try {
       const data = await api<BookResponse>("/tickets/book.php", {
         method: "POST",
@@ -215,6 +226,20 @@ export default function WalletPage() {
         }),
       });
       setTickets((current) => [data.ticket, ...current]);
+
+      if (data.email_sent) {
+        setNotice({
+          kind: "ok",
+          text: `Seat booked! Signed QR stub emailed to ${user?.email ?? "your inbox"}.`,
+        });
+      } else {
+        setNotice({
+          kind: "warn",
+          text: data.email_error
+            ? `Seat booked in wallet (${data.email_error}).`
+            : "Seat booked and added to your wallet.",
+        });
+      }
 
       if (data.tier) {
         const updatedTier = data.tier;
@@ -247,6 +272,23 @@ export default function WalletPage() {
       }
     } finally {
       setBookingId("");
+    }
+  }
+
+  async function emailPass(ticketCode: string) {
+    setEmailingCode(ticketCode);
+    setPageError("");
+    setNotice(null);
+    try {
+      const res = await api<{ ok: true; message: string }>("/tickets/resend_email.php", {
+        method: "POST",
+        body: JSON.stringify({ ticket_code: ticketCode }),
+      });
+      setNotice({ kind: "ok", text: res.message });
+    } catch (err) {
+      setPageError(failureMessage(err));
+    } finally {
+      setEmailingCode("");
     }
   }
 
@@ -373,6 +415,33 @@ export default function WalletPage() {
             </div>
           </div>
 
+          {notice !== null ? (
+            <div
+              role="status"
+              className={`flex items-center justify-between gap-3 border bg-surface px-4 py-3 rounded-card text-sm text-fg ${
+                notice.kind === "ok" ? "border-stamp" : "border-fg"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <Mail
+                  className={`h-4 w-4 shrink-0 ${
+                    notice.kind === "ok" ? "text-stamp" : "text-fg"
+                  }`}
+                  strokeWidth={1.75}
+                />
+                <span>{notice.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Dismiss notice"
+                className="inline-flex h-6 w-6 items-center justify-center text-muted hover:text-fg"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+          ) : null}
+
           {pageError !== "" ? (
             <div
               role="alert"
@@ -401,112 +470,127 @@ export default function WalletPage() {
               </div>
             ) : (
               <ul className="mt-6 grid gap-6 md:grid-cols-2">
-                {tickets.map((ticket) => (
-                  <li
-                    key={ticket.ticket_code}
-                    className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${
-                      ticket.is_scanned ? "opacity-80" : ""
-                    }`}
-                  >
-                    {/* Upper Pass Info */}
-                    <div className="p-6">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
-                          {ticket.tier_name ?? "General Admission"} ·{" "}
-                          {formatTierPrice(ticket.tier_price ?? "0")}
-                        </span>
-                        {ticket.is_scanned ? (
-                          <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent">
-                            <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            Checked In
+                {tickets.map((ticket) => {
+                  const isEmailing = emailingCode === ticket.ticket_code;
+                  return (
+                    <li
+                      key={ticket.ticket_code}
+                      className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${
+                        ticket.is_scanned ? "opacity-80" : ""
+                      }`}
+                    >
+                      {/* Upper Pass Info */}
+                      <div className="p-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                            {ticket.tier_name ?? "General Admission"} ·{" "}
+                            {formatTierPrice(ticket.tier_price ?? "0")}
                           </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp">
-                            <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            Confirmed
-                          </span>
-                        )}
+                          {ticket.is_scanned ? (
+                            <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent">
+                              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              Checked In
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp">
+                              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              Confirmed
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
+                          {ticket.title}
+                        </h3>
+
+                        <div className="mt-3 space-y-1.5 text-xs text-muted">
+                          <p className="flex items-center gap-2">
+                            <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
+                            <span>{ticket.venue}</span>
+                          </p>
+                          <p className="flex items-center gap-2 font-mono tabular-nums">
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
+                            <span>{formatWhen(ticket.event_date)}</span>
+                          </p>
+                        </div>
                       </div>
 
-                      <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
-                        {ticket.title}
-                      </h3>
-
-                      <div className="mt-3 space-y-1.5 text-xs text-muted">
-                        <p className="flex items-center gap-2">
-                          <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
-                          <span>{ticket.venue}</span>
-                        </p>
-                        <p className="flex items-center gap-2 font-mono tabular-nums">
-                          <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
-                          <span>{formatWhen(ticket.event_date)}</span>
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Perforated Tear Line with Side Notches */}
-                    <div className="relative flex items-center">
-                      <span
-                        aria-hidden="true"
-                        className="absolute -left-[1px] h-5 w-2.5 rounded-r-full border-y border-r border-fg bg-bg"
-                      />
-                      <div className="w-full border-t border-dashed border-line" />
-                      <span
-                        aria-hidden="true"
-                        className="absolute -right-[1px] h-5 w-2.5 rounded-l-full border-y border-l border-fg bg-bg"
-                      />
-                    </div>
-
-                    {/* Lower QR Stub — Encodes HMAC-SHA256 Signed QR Token */}
-                    <div className="flex flex-col items-center justify-between gap-5 p-6 sm:flex-row">
-                      <div className="rounded-sm border border-[#111111] bg-white p-3">
-                        <QRCodeCanvas
-                          value={ticket.qr_token ?? ticket.ticket_code}
-                          size={128}
-                          level="H"
-                          includeMargin={true}
-                          bgColor="#ffffff"
-                          fgColor="#111111"
-                          imageSettings={{
-                            src: "/logo1.png",
-                            height: 28,
-                            width: 28,
-                            excavate: true,
-                          }}
+                      {/* Perforated Tear Line with Side Notches */}
+                      <div className="relative flex items-center">
+                        <span
+                          aria-hidden="true"
+                          className="absolute -left-[1px] h-5 w-2.5 rounded-r-full border-y border-r border-fg bg-bg"
+                        />
+                        <div className="w-full border-t border-dashed border-line" />
+                        <span
+                          aria-hidden="true"
+                          className="absolute -right-[1px] h-5 w-2.5 rounded-l-full border-y border-l border-fg bg-bg"
                         />
                       </div>
 
-                      <div className="flex flex-1 flex-col items-center text-center sm:items-start sm:text-left">
-                        <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                          <span>Manual Code</span>
-                          {ticket.qr_token ? (
-                            <span className="inline-flex items-center gap-1 text-stamp font-bold">
-                              <ShieldCheck className="h-3 w-3" strokeWidth={2} />
-                              HMAC
-                            </span>
-                          ) : null}
+                      {/* Lower QR Stub — Encodes HMAC-SHA256 Signed QR Token */}
+                      <div className="flex flex-col items-center justify-between gap-5 p-6 sm:flex-row">
+                        <div className="rounded-sm border border-[#111111] bg-white p-3">
+                          <QRCodeCanvas
+                            value={ticket.qr_token ?? ticket.ticket_code}
+                            size={128}
+                            level="H"
+                            includeMargin={true}
+                            bgColor="#ffffff"
+                            fgColor="#111111"
+                            imageSettings={{
+                              src: "/logo1.png",
+                              height: 28,
+                              width: 28,
+                              excavate: true,
+                            }}
+                          />
                         </div>
-                        <p className="mt-1 break-all font-mono text-base font-bold tracking-[0.16em] text-fg tabular-nums">
-                          {ticket.ticket_code}
-                        </p>
-                        <p className="mt-2 text-xs text-muted">
-                          {ticket.is_scanned
-                            ? "This pass has already been redeemed at the door."
-                            : "QR payload is cryptographically signed for gate entry."}
-                        </p>
 
-                        <button
-                          type="button"
-                          onClick={() => setActivePass(ticket)}
-                          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-bg px-3.5 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:bg-fg hover:text-bg"
-                        >
-                          <Expand className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          Gate View
-                        </button>
+                        <div className="flex flex-1 flex-col items-center text-center sm:items-start sm:text-left">
+                          <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
+                            <span>Manual Code</span>
+                            {ticket.qr_token ? (
+                              <span className="inline-flex items-center gap-1 text-stamp font-bold">
+                                <ShieldCheck className="h-3 w-3" strokeWidth={2} />
+                                HMAC
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-1 break-all font-mono text-base font-bold tracking-[0.16em] text-fg tabular-nums">
+                            {ticket.ticket_code}
+                          </p>
+                          <p className="mt-2 text-xs text-muted">
+                            {ticket.is_scanned
+                              ? "This pass has already been redeemed at the door."
+                              : "QR payload is cryptographically signed for gate entry."}
+                          </p>
+
+                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
+                            <button
+                              type="button"
+                              onClick={() => setActivePass(ticket)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:bg-fg hover:text-bg"
+                            >
+                              <Expand className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              Gate View
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isEmailing}
+                              onClick={() => void emailPass(ticket.ticket_code)}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:border-fg disabled:opacity-50"
+                            >
+                              <Mail className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                              {isEmailing ? "Sending…" : "Email Pass"}
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
