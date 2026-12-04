@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Lock, Mail, ShieldAlert, Ticket, UserRound } from "lucide-react";
+import { ArrowUpRight, Hash, Lock, Mail, ShieldAlert, Ticket, UserRound } from "lucide-react";
 import { ApiError, api, type AuthResponse } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -16,6 +16,7 @@ export default function SignupPage() {
   const router = useRouter();
   const { status: authStatus, refresh } = useAuth();
   const [fullName, setFullName] = useState("");
+  const [rollNumber, setRollNumber] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -35,9 +36,15 @@ export default function SignupPage() {
     event.preventDefault();
     setError("");
     const name = fullName.trim();
+    const roll = rollNumber.trim().toUpperCase();
     const trimmedEmail = email.trim().toLowerCase();
+
     if (name === "" || name.length > 100) {
       setError("Full name must be 1–100 characters.");
+      return;
+    }
+    if (!/^[A-Z0-9][A-Z0-9/_-]{1,49}$/.test(roll)) {
+      setError("Enter a valid campus roll number (2–50 letters/numbers).");
       return;
     }
     if (trimmedEmail === "" || trimmedEmail.length > 255 || !trimmedEmail.includes("@")) {
@@ -55,6 +62,7 @@ export default function SignupPage() {
         method: "POST",
         body: JSON.stringify({
           full_name: name,
+          roll_number: roll,
           email: trimmedEmail,
           password,
         }),
@@ -80,8 +88,8 @@ export default function SignupPage() {
         </h1>
 
         <p className="mt-5 max-w-md text-base leading-relaxed text-muted">
-          One pass for lectures and nights. Event planner accounts are issued by the campus, not
-          this form.
+          One pass for lectures and nights. We email a 6-digit OTP after signup so your campus roll
+          number and identity stay verified.
         </p>
 
         <dl className="mt-8 max-w-md divide-y divide-line border-y border-line font-mono text-xs">
@@ -90,8 +98,8 @@ export default function SignupPage() {
             <dd className="font-semibold text-fg">Student Wallet</dd>
           </div>
           <div className="flex items-center justify-between py-3">
-            <dt className="uppercase tracking-[0.16em] text-muted">Ticket Delivery</dt>
-            <dd className="font-semibold text-fg">Instant QR Stub</dd>
+            <dt className="uppercase tracking-[0.16em] text-muted">Verification</dt>
+            <dd className="font-semibold text-fg">Roll No. + 6-Digit Email OTP</dd>
           </div>
           <div className="flex items-center justify-between py-3">
             <dt className="uppercase tracking-[0.16em] text-muted">Organizer Upgrade</dt>
@@ -136,6 +144,27 @@ export default function SignupPage() {
                   className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 transition-colors focus:border-fg"
                   required
                   maxLength={100}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="roll-number"
+                  className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                >
+                  <Hash className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                  Campus Roll Number
+                </label>
+                <input
+                  id="roll-number"
+                  name="roll_number"
+                  type="text"
+                  placeholder="e.g. 26TBSCIT034"
+                  value={rollNumber}
+                  onChange={(event) => setRollNumber(event.target.value.toUpperCase())}
+                  className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-4 font-mono text-sm uppercase tracking-wider text-fg placeholder:normal-case placeholder:tracking-normal placeholder:text-muted/60 transition-colors focus:border-fg"
+                  required
+                  maxLength={50}
                 />
               </div>
 

@@ -6,6 +6,9 @@ import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   Calendar,
+  CheckCircle2,
+  Hash,
+  KeyRound,
   LogOut,
   Mail,
   ScanLine,
@@ -23,9 +26,10 @@ const ROLE_LABEL: Record<User["role"], string> = {
   admin: "Super-admin",
 };
 
-function formatJoined(value: string): string {
+function formatJoined(value: string | null | undefined): string {
+  if (!value) return "—";
   const date = new Date(value);
-  if (value === "" || Number.isNaN(date.getTime())) return "—";
+  if (Number.isNaN(date.getTime())) return "—";
   return date.toLocaleDateString(undefined, {
     year: "numeric",
     month: "long",
@@ -35,13 +39,25 @@ function formatJoined(value: string): string {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { user, status: authStatus, error: authError, clearSession } = useAuth();
+  const { user, status: authStatus, error: authError, refresh, clearSession } = useAuth();
   const [signOutError, setSignOutError] = useState("");
   const [leaving, setLeaving] = useState(false);
+
+  const [rollInput, setRollInput] = useState("");
+  const [otpInput, setOtpInput] = useState("");
+  const [otpBusy, setOtpBusy] = useState<"send" | "verify" | "">("");
+  const [otpError, setOtpError] = useState("");
+  const [otpNotice, setOtpNotice] = useState("");
 
   useEffect(() => {
     document.title = "Your pass · UniTik";
   }, []);
+
+  useEffect(() => {
+    if (user?.roll_number) {
+      setRollInput(user.roll_number);
+    }
+  }, [user?.roll_number]);
 
   async function signOut() {
     setLeaving(true);
@@ -55,6 +71,64 @@ export default function DashboardPage() {
       setLeaving(false);
     }
   }
+
+  async function sendVerificationOtp() {
+    setOtpBusy("send");
+    setOtpError("");
+    setOtpNotice("");
+    try {
+      const res = await api<{ ok: true; message: string }>("/verify_email.php", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "send",
+          ...(rollInput.trim() !== "" ? { roll_number: rollInput.trim().toUpperCase() } : {}),
+        }),
+      });
+      setOtpNotice(res.message);
+    } catch (err) {
+      setOtpError(err instanceof ApiError ? err.message : "Could not send verification code.");
+    } finally {
+      setOtpBusy("");
+    }
+  }
+
+  async function verifyOtpSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setOtpError("");
+    setOtpNotice("");
+
+    const roll = rollInput.trim().toUpperCase();
+    const code = otpInput.trim();
+    if (!/^[A-Z0-9][A-Z0-9/_-]{1,49}$/.test(roll)) {
+      setOtpError("Enter a valid campus roll number (2–50 letters/numbers).");
+      return;
+    }
+    if (!/^\d{6}$/.test(code)) {
+      setOtpError("Enter the 6-digit numeric code sent to your email.");
+      return;
+    }
+
+    setOtpBusy("verify");
+    try {
+      const res = await api<{ ok: true; message: string }>("/verify_email.php", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "verify",
+          roll_number: roll,
+          otp: code,
+        }),
+      });
+      setOtpInput("");
+      setOtpNotice(res.message);
+      await refresh();
+    } catch (err) {
+      setOtpError(err instanceof ApiError ? err.message : "Verification failed.");
+    } finally {
+      setOtpBusy("");
+    }
+  }
+
+  const needsVerification = user?.role === "student" && !user.is_verified;
 
   return (
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
@@ -123,12 +197,19 @@ export default function DashboardPage() {
             <div className="grid grid-cols-2 divide-x divide-line border border-line bg-surface rounded-card sm:w-auto">
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Session State
+                  Campus Email
                 </p>
-                <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-stamp">
-                  <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Verified
-                </p>
+                {needsVerification ? (
+                  <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-accent">
+                    <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Unverified
+                  </p>
+                ) : (
+                  <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-stamp">
+                    <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Verified
+                  </p>
+                )}
               </div>
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
@@ -140,6 +221,109 @@ export default function DashboardPage() {
               </div>
             </div>
           </div>
+
+          {needsVerification ? (
+            <form
+              onSubmit={verifyOtpSubmit}
+              className="border-2 border-accent bg-surface rounded-card shadow-[4px_4px_0px_var(--accent)]"
+              noValidate
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-6 py-3.5">
+                <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
+                  <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
+                  Verify Campus Email &amp; Roll Number
+                </span>
+                <button
+                  type="button"
+                  disabled={otpBusy !== ""}
+                  onClick={() => void sendVerificationOtp()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-card border border-fg bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
+                >
+                  <Mail className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                  {otpBusy === "send" ? "Sending…" : "Send / Resend OTP"}
+                </button>
+              </div>
+
+              <div className="p-6">
+                <p className="text-sm text-muted">
+                  Confirm your roll number and enter the 6-digit OTP emailed to{" "}
+                  <span className="font-mono font-semibold text-fg">{user.email}</span>.
+                </p>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-12">
+                  <div className="sm:col-span-5">
+                    <label
+                      htmlFor="verify-roll"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"
+                    >
+                      Roll Number
+                    </label>
+                    <input
+                      id="verify-roll"
+                      type="text"
+                      maxLength={50}
+                      value={rollInput}
+                      onChange={(e) => setRollInput(e.target.value.toUpperCase())}
+                      placeholder="e.g. 26TBSCIT034"
+                      className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm uppercase tracking-wider text-fg focus:border-fg"
+                      required
+                    />
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label
+                      htmlFor="verify-otp"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"
+                    >
+                      6-Digit Email OTP
+                    </label>
+                    <input
+                      id="verify-otp"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otpInput}
+                      onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="000000"
+                      className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-base font-bold tracking-[0.35em] text-fg focus:border-fg"
+                      required
+                    />
+                  </div>
+
+                  <div className="flex items-end sm:col-span-3">
+                    <button
+                      type="submit"
+                      disabled={otpBusy !== ""}
+                      className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-4 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
+                      {otpBusy === "verify" ? "Checking…" : "Verify"}
+                    </button>
+                  </div>
+                </div>
+
+                {otpNotice !== "" ? (
+                  <p role="status" className="mt-4 font-mono text-xs font-semibold text-stamp">
+                    {otpNotice}
+                  </p>
+                ) : null}
+
+                {otpError !== "" ? (
+                  <p role="alert" className="mt-4 font-mono text-xs font-semibold text-accent">
+                    {otpError}
+                  </p>
+                ) : null}
+              </div>
+            </form>
+          ) : otpNotice !== "" ? (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-card border border-stamp bg-surface px-4 py-3 text-sm text-fg"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-stamp" strokeWidth={1.75} />
+              <span>{otpNotice}</span>
+            </div>
+          ) : null}
 
           <div className="grid items-start gap-8 lg:grid-cols-12">
             <div className="space-y-4 lg:col-span-6">
@@ -239,6 +423,18 @@ export default function DashboardPage() {
                   </dd>
                 </div>
 
+                {user.role === "student" ? (
+                  <div className="py-4">
+                    <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                      <Hash className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                      Campus Roll Number
+                    </dt>
+                    <dd className="mt-1.5 font-mono text-sm font-semibold tracking-wider text-fg">
+                      {user.roll_number ?? "Not linked yet"}
+                    </dd>
+                  </div>
+                ) : null}
+
                 <div className="py-4">
                   <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
                     <Calendar className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
@@ -248,6 +444,18 @@ export default function DashboardPage() {
                     {formatJoined(user.created_at)}
                   </dd>
                 </div>
+
+                {user.last_password_change_at ? (
+                  <div className="py-4">
+                    <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                      <KeyRound className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                      Last Password Reset
+                    </dt>
+                    <dd className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-fg">
+                      {formatJoined(user.last_password_change_at)}
+                    </dd>
+                  </div>
+                ) : null}
               </dl>
 
               <div className="relative flex items-center">
