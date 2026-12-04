@@ -123,3 +123,25 @@ CREATE INDEX IF NOT EXISTS idx_tickets_tier_id
 
 CREATE INDEX IF NOT EXISTS idx_tickets_event_student
     ON public.tickets (event_id, student_id);
+
+-- 9. Hashed 6-Digit Auth OTPs (Email Verification & Password Reset)
+CREATE TABLE IF NOT EXISTS public.auth_otps (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    account_kind VARCHAR(20) NOT NULL CHECK (account_kind IN ('student', 'organizer')),
+    account_id UUID NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    purpose VARCHAR(30) NOT NULL CHECK (purpose IN ('email_verify', 'password_reset')),
+    code_hash VARCHAR(128) NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    expires_at TIMESTAMPTZ NOT NULL,
+    consumed_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.auth_otps ENABLE ROW LEVEL SECURITY;
+
+CREATE INDEX IF NOT EXISTS idx_auth_otps_lookup
+    ON public.auth_otps (lower(email), purpose, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_auth_otps_account
+    ON public.auth_otps (account_id, purpose);

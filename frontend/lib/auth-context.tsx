@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ApiError, api, type AuthResponse, type User } from "./api";
+import { ApiError, api, clearCsrfToken, type AuthResponse, type User } from "./api";
 
 export type AuthStatus = "loading" | "authenticated" | "signed-out" | "error";
 
@@ -47,6 +47,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return data.user;
     } catch (err: unknown) {
       if (err instanceof ApiError && err.status === 401) {
+        clearCsrfToken();
         setUser(null);
         setError("");
         setStatus("signed-out");
@@ -72,6 +73,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .catch((err: unknown) => {
         if (!active) return;
         if (err instanceof ApiError && err.status === 401) {
+          clearCsrfToken();
           setUser(null);
           setError("");
           setStatus("signed-out");
@@ -90,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => load(true), [load]);
 
   const clearSession = useCallback(() => {
+    clearCsrfToken();
     setUser(null);
     setError("");
     setStatus("signed-out");
