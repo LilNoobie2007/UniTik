@@ -8,6 +8,7 @@ require_once __DIR__ . '/email_template.php';
 
 $body = unitik_bootstrap();
 unitik_require_method('POST');
+unitik_rate_limit('book_ip', 30, 60);
 
 $eventId = isset($body['event_id']) && is_string($body['event_id']) ? strtolower(trim($body['event_id'])) : '';
 if (!unitik_is_uuid($eventId)) {
@@ -25,6 +26,7 @@ $pdo = null;
 
 try {
     $student = unitik_require_student();
+    unitik_rate_limit('book_student', 15, 60, $student['id']);
     $pdo = db();$pdo->beginTransaction();
 
     $eventStmt =$pdo->prepare(

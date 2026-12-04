@@ -4,8 +4,9 @@ declare(strict_types=1);
 require_once __DIR__ . '/core/security.php';
 require_once __DIR__ . '/core/db.php';
 
-$body = unitik_bootstrap();
+$body = unitik_bootstrap(true, false);
 unitik_require_method('POST');
+unitik_rate_limit('signup_ip', 8, 900);
 
 $fullName = isset($body['full_name']) && is_string($body['full_name']) ? trim($body['full_name']) : '';
 $email = isset($body['email']) && is_string($body['email']) ? strtolower(trim($body['email'])) : '';
@@ -30,7 +31,7 @@ try {
     $stmt = db()->prepare(
         'INSERT INTO students (id, full_name, email, password_hash)
          VALUES (gen_random_uuid(), :full_name, :email, :password_hash)
-         RETURNING id, full_name, email, created_at'
+         RETURNING id, full_name, email, roll_number, is_verified, last_password_change_at, created_at'
     );
     $stmt->execute([
         'full_name' => $fullName,
@@ -44,7 +45,11 @@ try {
 
     $row['role'] = 'student';
     unitik_establish_session((string) $row['id'], 'student');
-    unitik_json(201, ['ok' => true, 'user' => unitik_user_payload($row)]);
+    unitik_json(201, [
+        'ok' => true,
+        'user' => unitik_user_payload($row),
+        'csrf_token' => unitik_csrf_token(),
+    ]);
 } catch (PDOException $e) {
     if ((string) $e->getCode() === '23505') {
         unitik_json(409, ['ok' => false, 'error' => 'An account with that email already exists.']);
