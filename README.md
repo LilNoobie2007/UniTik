@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-2.4_(Radar_&_Pass_Engine)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.5_(Zero_Trust_OTP_&_Lockout)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -39,8 +39,8 @@ The Next.js client never communicates directly with the database. All identity i
 | **Milestone 10** | Automated transactional email pass delivery and on-demand pass resending via PHPMailer SMTP + embedded QR PNGs | ✔️ |
 | **Milestone 11** | Python `Engine` microservice (`microservices/engine/`) for compositing high-DPI downloadable PNG ticket stubs | ✔️ |
 | **Milestone 12** | GoLang `Radar` microservice (`microservices/radar/`) for real-time gate telemetry, velocity tracking, and live admin monitoring | ✔️ |
-| **Milestone 13** | Brute-force login lockout (`failed_login_attempts`), CSRF token enforcement, and IP/session rate limiting on auth and booking routes | ❌ |
-| **Milestone 14** | Campus email OTP and `roll_number` verification (`is_verified`) plus self-service password reset (`last_password_change_at`) | ❌ |
+| **Milestone 13** | Brute-force login lockout (`failed_login_attempts`), CSRF token enforcement, and IP/session rate limiting on auth and booking routes | ✔️ |
+| **Milestone 14** | Campus email OTP and `roll_number` verification (`is_verified`) plus self-service password reset (`last_password_change_at`) | ✔️ |
 | **Milestone 15** | Student ticket cancellation, atomic seat release back to `ticket_tiers`, and automated FIFO waitlist promotion | ❌ |
 | **Milestone 16** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ❌ |
 | **Milestone 17** | Organizer live event analytics dashboard with tier revenue, check-in conversion rates, and CSV/PDF attendee roster export | ❌ |
