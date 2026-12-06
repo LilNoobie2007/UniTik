@@ -23,6 +23,12 @@ type CampusEvent = TicketEventCardEvent & {
   can_manage: boolean;
 };
 
+type CommitteeOption = {
+  id: string;
+  name: string;
+  academic_year: string;
+};
+
 type ScanResult = {
   already_scanned: boolean;
   ticket: {
@@ -49,6 +55,7 @@ type Draft = {
   venue: string;
   venue_url: string;
   image_url: string;
+  committee_id: string;
   max_tickets_per_user: string;
   tiers: TierDraft[];
 };
@@ -61,6 +68,7 @@ function createEmptyDraft(): Draft {
     venue: "",
     venue_url: "",
     image_url: "",
+    committee_id: "",
     max_tickets_per_user: "5",
     tiers: [{ name: "General Admission", price: "0", capacity: "200" }],
   };
@@ -89,6 +97,7 @@ function sumDraftCapacity(tiers: TierDraft[]): number {
 export default function EventsPage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [events, setEvents] = useState<CampusEvent[]>([]);
+  const [committees, setCommittees] = useState<CommitteeOption[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
   const [draft, setDraft] = useState<Draft>(createEmptyDraft);
@@ -110,10 +119,17 @@ export default function EventsPage() {
     setDataLoading(true);
     setPageError("");
 
-    api<{ ok: true; events: CampusEvent[] }>("/events/list.php")
-      .then((data) => {
+    Promise.all([
+      api<{ ok: true; events: CampusEvent[] }>("/events/list.php"),
+      api<{ ok: true; committees: CommitteeOption[] }>("/committee/list.php").catch(() => ({
+        ok: true as const,
+        committees: [] as CommitteeOption[],
+      })),
+    ])
+      .then(([eventRes, commRes]) => {
         if (cancelled) return;
-        setEvents(data.events);
+        setEvents(eventRes.events);
+        setCommittees(commRes.committees);
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -147,6 +163,7 @@ export default function EventsPage() {
       venue: source.venue.trim(),
       venue_url: source.venue_url.trim(),
       image_url: source.image_url.trim(),
+      committee_id: source.committee_id || null,
       max_tickets_per_user: Number.parseInt(source.max_tickets_per_user, 10) || 5,
       event_date: parsedDate.toISOString(),
       tiers,
@@ -354,8 +371,8 @@ export default function EventsPage() {
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
                 {user.role === "admin"
-                  ? "Configure multi-tier seat caps, manage every campus event, and scan any ticket at the gate."
-                  : "Configure multi-tier seat caps for your events and validate tickets at the door."}
+                  ? "Configure multi-tier seat caps, link committees for gate scanning, and manage every campus event."
+                  : "Configure multi-tier seat caps, link your committee for door scanning, and validate passes."}
               </p>
             </div>
 
@@ -639,6 +656,30 @@ export default function EventsPage() {
                 </div>
               </div>
 
+              {committees.length > 0 ? (
+                <div>
+                  <label
+                    htmlFor="event-committee"
+                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                  >
+                    Linked Committee (Enables Committee Gate Scanning)
+                  </label>
+                  <select
+                    id="event-committee"
+                    value={draft.committee_id}
+                    onChange={(event) => setDraft({ ...draft, committee_id: event.target.value })}
+                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
+                  >
+                    <option value="">Standalone Event (Planner-only scanning)</option>
+                    {committees.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.academic_year})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : null}
+
               <div>
                 <label
                   htmlFor="description"
@@ -790,6 +831,29 @@ export default function EventsPage() {
                             />
                           </div>
                         </div>
+
+                        {committees.length > 0 ? (
+                          <div>
+                            <label className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                              Linked Committee (Enables Committee Gate Scanning)
+                            </label>
+                            <select
+                              value={editDraft.committee_id}
+                              onChange={(input) =>
+                                setEditDraft({ ...editDraft, committee_id: input.target.value })
+                              }
+                              aria-label="Linked Committee"
+                              className="mt-1 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
+                            >
+                              <option value="">Standalone Event (Planner-only scanning)</option>
+                              {committees.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.academic_year})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        ) : null}
 
                         <div>
                           <label className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
@@ -946,6 +1010,7 @@ export default function EventsPage() {
                                     venue: event.venue,
                                     venue_url: event.venue_url ?? "",
                                     image_url: event.image_url ?? "",
+                                    committee_id: event.committee_id ?? "",
                                     max_tickets_per_user: String(event.max_tickets_per_user ?? 5),
                                     description: event.description ?? "",
                                     event_date: toLocalInput(event.event_date),

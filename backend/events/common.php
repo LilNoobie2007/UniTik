@@ -22,6 +22,38 @@ function unitik_validate_optional_url(mixed $raw, string $label): ?string
 }
 
 /**
+ * Validates that a supplied committee_id exists, is active, and is owned by the planner (or super-admin).
+ *
+ * @param array<string, mixed> $user
+ */
+function unitik_verify_event_committee(PDO $pdo, array $user, ?string $committeeId): ?string
+{
+    if ($committeeId === null || trim($committeeId) === '') {
+        return null;
+    }
+
+    $cleanId = strtolower(trim($committeeId));
+    if (!unitik_is_uuid($cleanId)) {
+        unitik_json(400, ['ok' => false, 'error' => 'Invalid committee id.']);
+    }
+
+    $stmt = $pdo->prepare(
+        "SELECT id, organizer_id FROM committees WHERE id = :id AND status = 'active' LIMIT 1"
+    );
+    $stmt->execute(['id' => $cleanId]);
+    $row = $stmt->fetch();
+
+    if ($row === false) {
+        unitik_json(404, ['ok' => false, 'error' => 'Selected committee was not found.']);
+    }
+    if ($user['role'] !== 'admin' && strtolower((string) $row['organizer_id']) !== strtolower((string) $user['id'])) {
+        unitik_json(403, ['ok' => false, 'error' => 'You can only link events to your own committees.']);
+    }
+
+    return $cleanId;
+}
+
+/**
  * @param array<string, mixed> $body
  * @return array{
  *   title: string,
@@ -30,6 +62,7 @@ function unitik_validate_optional_url(mixed $raw, string $label): ?string
  *   venue: string,
  *   venue_url: ?string,
  *   image_url: ?string,
+ *   committee_id: ?string,
  *   capacity: int,
  *   max_tickets_per_user: int,
  *   ticket_price: string,
@@ -68,6 +101,15 @@ function unitik_event_input(array $body): array
 
     $venueUrl = unitik_validate_optional_url($body['venue_url'] ?? null, 'Venue URL');
     $imageUrl = unitik_validate_optional_url($body['image_url'] ?? null, 'Event image URL');
+
+    $committeeId = null;
+    if (isset($body['committee_id']) && is_string($body['committee_id']) && trim($body['committee_id']) !== '') {
+        $candidate = strtolower(trim($body['committee_id']));
+        if (!unitik_is_uuid($candidate)) {
+            unitik_json(400, ['ok' => false, 'error' => 'Invalid committee id.']);
+        }
+        $committeeId = $candidate;
+    }
 
     $maxPerUser = 5;
     if (isset($body['max_tickets_per_user']) && $body['max_tickets_per_user'] !== '') {
@@ -177,6 +219,7 @@ function unitik_event_input(array $body): array
         'venue' => $venue,
         'venue_url' => $venueUrl,
         'image_url' => $imageUrl,
+        'committee_id' => $committeeId,
         'capacity' => $totalCapacity,
         'max_tickets_per_user' => $maxPerUser,
         'ticket_price' => number_format($lowestPrice ?? 0.0, 2, '.', ''),
@@ -387,6 +430,12 @@ function unitik_event_payload(array $row, bool $canManage, array $tiers = []): a
         'image_url' => isset($row['image_url']) && $row['image_url'] !== null && $row['image_url'] !== ''
             ? (string) $row['image_url']
             : null,
+        'committee_id' => isset($row['committee_id']) && $row['committee_id'] !== null && $row['committee_id'] !== ''
+            ? (string) $row['committee_id']
+            : null,
+        'committee_name' => isset($row['committee_name']) && $row['committee_name'] !== null && $row['committee_name'] !== ''
+            ? (string) $row['committee_name']
+            : null,
         'capacity' => $totalCapacity,
         'sold_count' => $totalSold,
         'remaining_seats' => max(0, $totalCapacity - $totalSold),
@@ -408,12 +457,14 @@ function unitik_find_event(string $id): ?array
 {
     $stmt = db()->prepare(
         'SELECT e.id, e.title, e.description, e.event_date, e.organizer_id, e.venue_id,
-                e.image_url, e.max_tickets_per_user,
+                e.image_url, e.max_tickets_per_user, e.committee_id,
                 v.venue_name AS venue, v.venue_url, v.max_capacity AS venue_capacity,
-                o.full_name AS organizer_name
+                o.full_name AS organizer_name,
+                c.name AS committee_name
          FROM events e
          LEFT JOIN venues v ON v.id = e.venue_id
          LEFT JOIN organizers o ON o.id = e.organizer_id
+         LEFT JOIN committees c ON c.id = e.committee_id
          WHERE e.id = :id
          LIMIT 1'
     );

@@ -20,14 +20,15 @@ $rawGate = isset($body['gate_identifier']) && is_string($body['gate_identifier']
 $gateIdentifier = $rawGate !== '' ? substr($rawGate, 0, 100) : 'main';
 
 try {
-    $user = unitik_require_planner();
+    $user = unitik_require_user();
     $pdo = db();
 
     $stmt = $pdo->prepare(
         'SELECT t.id AS ticket_id, t.event_id, t.ticket_hash AS ticket_code, t.scan_status AS is_scanned,
                 t.tier_id, t.issued_at,
                 tt.name AS tier_name, tt.price AS tier_price,
-                e.title, e.description, e.event_date, e.organizer_id, v.venue_name AS venue,
+                e.title, e.description, e.event_date, e.organizer_id, e.committee_id,
+                v.venue_name AS venue,
                 s.full_name AS holder_name, s.email AS holder_email
          FROM tickets t
          JOIN events e ON e.id = t.event_id
@@ -43,11 +44,35 @@ try {
     if ($row === false) {
         unitik_json(404, ['ok' => false, 'error' => 'Ticket not found.']);
     }
-    if (!unitik_can_manage_event($user, (string) ($row['organizer_id'] ?? ''))) {
-        unitik_json(403, ['ok' => false, 'error' => 'You can only scan tickets for events you published.']);
+
+    $authorized = unitik_can_manage_event($user, (string) ($row['organizer_id'] ?? ''));
+
+    // Option A: Any active member of the event's linked committee may scan its tickets
+    if (!$authorized && $user['role'] === 'student' && !empty($row['committee_id'])) {
+        $cmStmt = $pdo->prepare(
+            "SELECT 1
+             FROM committee_members cm
+             JOIN committees c ON c.id = cm.committee_id
+             WHERE cm.committee_id = :committee_id
+               AND cm.student_id = :student_id
+               AND cm.status = 'active'
+               AND c.status = 'active'
+             LIMIT 1"
+        );
+        $cmStmt->execute([
+            'committee_id' => $row['committee_id'],
+            'student_id' => $user['id'],
+        ]);
+        $authorized = $cmStmt->fetch() !== false;
     }
 
-    // Cryptographic HMAC-SHA256 verification for signed QR payloads
+    if (!$authorized) {
+        unitik_json(403, [
+            'ok' => false,
+            'error' => 'You can only scan tickets for events you published or events linked to your committee.',
+        ]);
+    }
+
     if ($parsed['is_signed']) {
         $sigOk = unitik_verify_ticket_signature(
             $code,
@@ -65,6 +90,17 @@ try {
                 'scan_result' => 'forged_signature',
             ]);
 
+            unitik_emit_radar_telemetry([
+                'type' => 'forged_signature',
+                'ticket_code' => $code,
+                'event_title' => (string) ($row['title'] ?? 'Campus Event'),
+                'tier_name' => (string) ($row['tier_name'] ?? 'General Admission'),
+                'gate' => $gateIdentifier,
+                'holder_name' => isset($row['holder_name']) ? (string) $row['holder_name'] : '',
+                'signature_verified' => false,
+                'recorded_at' => gmdate('c'),
+            ]);
+
             unitik_json(403, [
                 'ok' => false,
                 'error' => 'Invalid QR cryptographic signature. Pass may be forged or tampered with.',
@@ -72,7 +108,6 @@ try {
         }
     }
 
-    // Atomic check-in guard prevents race-condition double entry
     $claim = $pdo->prepare(
         'UPDATE tickets
          SET scan_status = TRUE
@@ -93,6 +128,17 @@ try {
         'ticket_id' => $row['ticket_id'],
         'gate_identifier' => $gateIdentifier,
         'scan_result' => $scanResult,
+    ]);
+
+    unitik_emit_radar_telemetry([
+        'type' => $scanResult,
+        'ticket_code' => $code,
+        'event_title' => (string) ($row['title'] ?? 'Campus Event'),
+        'tier_name' => (string) ($row['tier_name'] ?? 'General Admission'),
+        'gate' => $gateIdentifier,
+        'holder_name' => isset($row['holder_name']) ? (string) $row['holder_name'] : '',
+        'signature_verified' => $parsed['is_signed'],
+        'recorded_at' => gmdate('c'),
     ]);
 
     $firstScannedAt = null;

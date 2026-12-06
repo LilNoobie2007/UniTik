@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-2.5_(Zero_Trust_OTP_&_Lockout)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.6_(Committee_OS)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -8,16 +8,16 @@
 ![Python](https://img.shields.io/badge/Python_3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 **Discover. Book. Validate.**  
-UniTik is a zero-trust campus ticketing platform built to handle student event discovery, multi-tier seat reservations, cryptographic QR verification, automated SMTP pass delivery, organizer governance, and real-time gate telemetry.
+UniTik is a zero-trust campus ticketing and committee operations platform built to handle student event discovery, multi-tier seat reservations, cryptographic QR verification, automated SMTP pass delivery, hierarchical committee onboarding, organizer governance, and real-time gate telemetry.
 
 ---
 
 ## 🏗️ System Architecture & Data Flow
 
-The Next.js client never communicates directly with the database. All identity is managed via `HttpOnly` sessions, and all transactions are routed through a hardened PHP/PDO Backend-For-Frontend (BFF):
+The Next.js client never communicates directly with the database. All identity is managed via `HttpOnly` sessions with synchronizer `X-CSRF-Token` protection, and all transactions are routed through a hardened PHP/PDO Backend-For-Frontend (BFF):
 
-* **Frontend (`Next.js`):** Renders the Editorial Ticket Stub UI, manages client session state via `AuthProvider`, and handles live camera QR scanning.
-* **Core BFF (`PHP 8.2 / PDO`):** Enforces RBAC, validates HMAC-SHA256 QR tokens, executes concurrency-safe `SELECT ... FOR UPDATE` seat bookings on PostgreSQL, and dispatches SMTP passes.
+* **Frontend (`Next.js`):** Renders the Editorial Ticket Stub UI, Committee OS org chart and onboarding flows, deduplicated `AuthProvider` state, and live camera QR scanning.
+* **Core BFF (`PHP 8.2 / PDO`):** Enforces RBAC, CSRF tokens, rate limiting, brute-force lockouts, HMAC-SHA256 QR signing, concurrency-safe `SELECT ... FOR UPDATE` seat bookings on PostgreSQL, and PHPMailer SMTP delivery.
 * **Pass Engine (`Python 3.11`):** Dedicated microservice running on `:8001` that composites high-DPI downloadable PNG ticket stubs via Pillow.
 * **Gate Radar (`Go`):** Lock-free atomic telemetry service running on `:8002` for real-time gate scan velocity tracking and live admin monitoring.
 
@@ -25,6 +25,7 @@ The Next.js client never communicates directly with the database. All identity i
 
 ## 📋 Project Milestones
 
+### Phase 1 — Core Zero-Trust Ticketing
 | Milestone | Scope & Deliverables | Status |
 | :--- | :--- | :---: |
 | **Milestone 1** | Zero-trust split-table authentication (`students` vs. `organizers`), `HttpOnly` session cookies, CORS whitelist, and login/signup flows | ✔️ |
@@ -39,14 +40,26 @@ The Next.js client never communicates directly with the database. All identity i
 | **Milestone 10** | Automated transactional email pass delivery and on-demand pass resending via PHPMailer SMTP + embedded QR PNGs | ✔️ |
 | **Milestone 11** | Python `Engine` microservice (`microservices/engine/`) for compositing high-DPI downloadable PNG ticket stubs | ✔️ |
 | **Milestone 12** | GoLang `Radar` microservice (`microservices/radar/`) for real-time gate telemetry, velocity tracking, and live admin monitoring | ✔️ |
-| **Milestone 13** | Brute-force login lockout (`failed_login_attempts`), CSRF token enforcement, and IP/session rate limiting on auth and booking routes | ✔️ |
-| **Milestone 14** | Campus email OTP and `roll_number` verification (`is_verified`) plus self-service password reset (`last_password_change_at`) | ✔️ |
-| **Milestone 15** | Student ticket cancellation, atomic seat release back to `ticket_tiers`, and automated FIFO waitlist promotion | ❌ |
-| **Milestone 16** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ❌ |
-| **Milestone 17** | Organizer live event analytics dashboard with tier revenue, check-in conversion rates, and CSV/PDF attendee roster export | ❌ |
-| **Milestone 18** | Booking device fingerprinting (`booking_device`), `fraud_risk_score` heuristics, and suspicious activity flags on `/admin` | ❌ |
-| **Milestone 19** | Offline-capable gate scanner queue with IndexedDB sync for spotty campus Wi-Fi plus audio/haptic scan feedback | ❌ |
-| **Milestone 20** | Production deployment hardening (Vercel frontend, production PHP-FPM/Nginx BFF, Supabase connection pooling, and automated E2E tests) | ❌ |
+| **Milestone 13** | Brute-force login lockout (`failed_login_attempts` + `locked_until`), synchronizer CSRF enforcement (`X-CSRF-Token`), and sliding-window rate limiting | ✔️ |
+| **Milestone 14** | Campus email 6-digit SMTP OTP & `roll_number` verification (`is_verified`) plus self-service password reset (`last_password_change_at`) | ✔️ |
+
+### Phase 2 — Committee OS, Umbrella Fests & Governance
+| Milestone | Scope & Deliverables | Status |
+| :--- | :--- | :---: |
+| **Milestone 15** | **Committee OS:** Teacher-owned committees, multi-dept VCPs, 7-day PHPMailer invite links, auto-register/promote onboarding, and committee-wide `/scan` | ✔️ |
+| **Milestone 16** | **Umbrella Fest Passes:** Parent/child fest events, single inclusive Master QR per student per fest (`ticket_entitlements`), auto Gate Pass, optional `team_name`, and checkpoint-aware `/scan` | ❌ |
+| **Milestone 17** | **Dept Schedules & Geofenced Attendance:** Core/Head tasks & meetings plus hybrid GPS Haversine + 4-digit room PIN + manual override attendance | ❌ |
+| **Milestone 18** | **PR College Blacklisting:** Canonical `colleges` table, OTP-locked `students.college_id`, PR/Core blacklist manager, silent feed filtering, and `403` booking gate | ❌ |
+
+### Phase 3 — Scale, Analytics & Production Hardening
+| Milestone | Scope & Deliverables | Status |
+| :--- | :--- | :---: |
+| **Milestone 19** | Student ticket cancellation, atomic seat release back to `ticket_tiers`, and automated FIFO waitlist promotion | ❌ |
+| **Milestone 20** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ❌ |
+| **Milestone 21** | Organizer live event analytics dashboard with tier revenue, check-in conversion rates, and CSV/PDF attendee roster export | ❌ |
+| **Milestone 22** | Booking device fingerprinting (`booking_device`), `fraud_risk_score` heuristics, and suspicious activity flags on `/admin` | ❌ |
+| **Milestone 23** | Offline-capable gate scanner queue with IndexedDB sync for spotty campus Wi-Fi plus audio/haptic scan feedback | ❌ |
+| **Milestone 24** | Production deployment hardening (Vercel frontend, production PHP-FPM/Nginx BFF, Supabase connection pooling, and automated E2E tests) | ❌ |
 
 ---
 
@@ -58,24 +71,29 @@ UniTik/
 │   ├── admin/              # Super-admin user directory and role assignment endpoints
 │   ├── applications/       # Organizer request pipeline and ID card processing
 │   ├── assets/             # System images and generated assets
-│   ├── core/               # PDO DB connection, Security (CORS/Sessions/RBAC), and PHPMailer
-│   ├── events/             # Event creation, tier sync, updates, and chronological feeds
-│   ├── tickets/            # Transactional booking, SMTP pass delivery, PNG proxy, and gate scanning
+│   ├── committee/          # Committee OS CRUD, multi-dept VCPs, 7-day invites, and roster RBAC
+│   ├── core/               # PDO DB connection, Security (CORS/Sessions/CSRF/Rate Limit), OTP & PHPMailer
+│   ├── events/             # Event creation, tier sync, committee linking, updates, and feeds
+│   ├── tickets/            # Transactional booking, SMTP pass delivery, PNG proxy, telemetry, and scanning
 │   └── uploads/            # Local storage for uploaded organizer ID cards
 ├── docs/
-│   └── diagrams/           # UML, ERD, and System Architecture Diagrams
+│   ├── diagrams/           # UML, ERD, and System Architecture Diagrams
+│   └── schema.sql          # Master 3NF PostgreSQL / Supabase DDL schema
 ├── frontend/
 │   ├── app/                # Next.js App Router (Editorial Ticket Stub UI)
 │   │   ├── admin/          # Super-admin approval queue, user directory, and Live Radar tab
 │   │   ├── apply/          # Student-to-organizer application form
-│   │   ├── dashboard/      # Account pass overview and workspace links
-│   │   ├── events/         # Organizer event and multi-tier management desk
-│   │   ├── login/          # Session sign-in form
+│   │   ├── committee/      # Committee OS Org Chart, department CRUD, invite desk, and roster
+│   │   ├── dashboard/      # Account pass overview, OTP verification, and workspace links
+│   │   ├── events/         # Organizer event, multi-tier, and committee-link management desk
+│   │   ├── invite/         # Single-use committee invitation preview, signup & role-upgrade route
+│   │   ├── login/          # Session sign-in and self-service OTP password reset flow
 │   │   ├── scan/           # Live camera and manual cryptographic gate QR scanner
-│   │   ├── signup/         # Student account registration
+│   │   ├── signup/         # Student account registration with campus roll number
 │   │   └── wallet/         # Student tier selector, live-synced QR wallet, email & PNG download
 │   ├── components/         # Shared UI components (Navbar, TicketEventCard)
-│   └── lib/                # API fetch wrapper (`api.ts`) and `AuthProvider` (`auth-context.tsx`)
+│   ├── lib/                # API fetch wrapper (`api.ts`) and `AuthProvider` (`auth-context.tsx`)
+│   └── scripts/            # Styled local dev stack banner (`banner.mjs`)
 ├── microservices/
 │   ├── engine/             # Python 3.11 + Pillow high-DPI PNG ticket stub compositor (:8001)
 │   └── radar/              # GoLang lock-free atomic gate & booking telemetry service (:8002)
@@ -98,19 +116,14 @@ Run `docs/schema.sql` in the **Supabase SQL Editor** to create all tables, Row L
 3. Copy `.env.example` to `.env` and populate your Supabase PostgreSQL credentials, HMAC secret key, and SMTP configuration.
 
 ### 3. Frontend & Microservices
-Open three separate terminal sessions to start the Next.js client and background microservices:
+Start XAMPP Apache, then launch the frontend and Python Pass Engine together from one terminal:
 
 ```bash
-# 1. Next.js Frontend (:3000)
-cd frontend && npm install && npm run dev
+# Next.js Frontend (:3000) + Python Pass Engine (:8001)
+cd frontend && npm install && npm run dev:all
 ```
 
 ```bash
-# 2. Python Pass Engine (:8001)
-cd microservices/engine && pip install -r requirements.txt && python app.py
-```
-
-```bash
-# 3. GoLang Radar Telemetry (:8002)
+# Optional: GoLang Radar Telemetry (:8002)
 cd microservices/radar && go run main.go
 ```

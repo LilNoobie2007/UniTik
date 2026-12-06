@@ -28,6 +28,8 @@ try {
     }
 
     $pdo = db();
+    $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+
     $pdo->beginTransaction();
 
     $venueId = unitik_resolve_venue($input['venue'], $input['venue_url'], $input['capacity']);
@@ -38,6 +40,7 @@ try {
              description = :description,
              event_date = :event_date,
              venue_id = :venue_id,
+             committee_id = :committee_id,
              ticket_price = :ticket_price,
              image_url = :image_url,
              max_tickets_per_user = :max_tickets_per_user
@@ -50,6 +53,7 @@ try {
         'description' => $input['description'],
         'event_date' => $input['event_date'],
         'venue_id' => $venueId,
+        'committee_id' => $committeeId,
         'ticket_price' => $input['ticket_price'],
         'image_url' => $input['image_url'],
         'max_tickets_per_user' => $input['max_tickets_per_user'],

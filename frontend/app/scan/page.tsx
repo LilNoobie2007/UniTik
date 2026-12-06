@@ -286,7 +286,8 @@ export default function ScanPage() {
 
   const admittedCount = history.filter((item) => item.kind === "admitted").length;
   const blockedCount = history.length - admittedCount;
-  const isPlanner = user?.role === "organizer" || user?.role === "admin";
+  const canScan =
+    user?.role === "organizer" || user?.role === "admin" || Boolean(user?.can_scan);
 
   return (
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
@@ -309,7 +310,8 @@ export default function ScanPage() {
             Sign in to scan passes.
           </h1>
           <p className="mt-4 text-base leading-relaxed text-muted">
-            Door check-in is locked to verified campus event planners and super-admins.
+            Door check-in is locked to verified event planners, active committee members, and
+            super-admins.
           </p>
           <Link
             href="/login"
@@ -333,17 +335,17 @@ export default function ScanPage() {
         </div>
       ) : null}
 
-      {authStatus === "authenticated" && !isPlanner ? (
+      {authStatus === "authenticated" && !canScan ? (
         <div className="mt-6 max-w-xl border border-fg bg-surface p-8 rounded-card shadow-[4px_4px_0px_var(--fg)]">
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted">
             Restricted · {user?.role}
           </p>
           <h1 className="mt-2 font-display text-4xl font-bold leading-tight tracking-tight text-fg">
-            Only event planners scan at the door.
+            Only planners and committee members scan at the door.
           </h1>
           <p className="mt-4 text-base leading-relaxed text-muted">
-            Students present their pass from the wallet. Apply for planner access if you are
-            running a campus event.
+            Students present their pass from the wallet. Join an organizing committee or apply for
+            planner access to validate passes at the gate.
           </p>
           <Link
             href="/wallet"
@@ -355,7 +357,7 @@ export default function ScanPage() {
         </div>
       ) : null}
 
-      {authStatus === "authenticated" && isPlanner ? (
+      {authStatus === "authenticated" && canScan ? (
         <div className="mt-5 space-y-10">
           {/* Header + Shift KPIs */}
           <div className="flex flex-col gap-6 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">

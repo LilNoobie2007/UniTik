@@ -14,17 +14,19 @@ $pdo = null;
 try {
     $user = unitik_require_planner();
     $pdo = db();
+    $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+
     $pdo->beginTransaction();
 
     $venueId = unitik_resolve_venue($input['venue'], $input['venue_url'], $input['capacity']);
 
     $stmt = $pdo->prepare(
         'INSERT INTO events (
-            id, organizer_id, title, description, event_date, venue_id,
+            id, organizer_id, committee_id, title, description, event_date, venue_id,
             ticket_price, image_url, max_tickets_per_user, status
          )
          VALUES (
-            gen_random_uuid(), :organizer_id, :title, :description, :event_date, :venue_id,
+            gen_random_uuid(), :organizer_id, :committee_id, :title, :description, :event_date, :venue_id,
             :ticket_price, :image_url, :max_tickets_per_user, :status
          )
          RETURNING id'
@@ -32,6 +34,7 @@ try {
 
     $stmt->execute([
         'organizer_id' => $user['id'],
+        'committee_id' => $committeeId,
         'title' => $input['title'],
         'description' => $input['description'],
         'event_date' => $input['event_date'],

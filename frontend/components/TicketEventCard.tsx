@@ -21,6 +21,8 @@ export type TicketEventCardEvent = {
   venue: string;
   venue_url?: string | null;
   image_url?: string | null;
+  committee_id?: string | null;
+  committee_name?: string | null;
   organizer_name: string;
   capacity?: number;
   sold_count?: number;
@@ -89,6 +91,7 @@ export function TicketEventCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">
               Posted by {event.organizer_name}
+              {event.committee_name ? ` · ${event.committee_name}` : ""}
             </p>
             {isSoldOut ? (
               <span className="border border-accent px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-accent">
