@@ -14,13 +14,16 @@ try {
     $stmt = db()->query(
         'SELECT e.id, e.title, e.description, e.event_date, e.organizer_id,
                 e.image_url, e.max_tickets_per_user, e.committee_id,
+                e.event_kind, e.parent_event_id, e.team_mode, e.team_min_size, e.team_max_size,
                 v.venue_name AS venue, v.venue_url, v.max_capacity AS venue_capacity,
                 o.full_name AS organizer_name,
-                c.name AS committee_name
+                c.name AS committee_name,
+                pe.title AS parent_event_title
          FROM events e
          LEFT JOIN venues v ON v.id = e.venue_id
          LEFT JOIN organizers o ON o.id = e.organizer_id
          LEFT JOIN committees c ON c.id = e.committee_id
+         LEFT JOIN events pe ON pe.id = e.parent_event_id
          ORDER BY e.event_date ASC NULLS LAST'
     );
 

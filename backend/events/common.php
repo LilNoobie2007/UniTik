@@ -54,6 +54,41 @@ function unitik_verify_event_committee(PDO $pdo, array $user, ?string $committee
 }
 
 /**
+ * Validates that a sub-event's parent exists, is an Umbrella Fest, and is managed by the planner.
+ * Returns the parent row so the sub-event can automatically inherit its committee_id.
+ *
+ * @param array<string, mixed> $user
+ * @return array<string, mixed>
+ */
+function unitik_verify_parent_fest(PDO $pdo, array $user, string $parentEventId, ?string $selfEventId = null): array
+{
+    if ($selfEventId !== null && strtolower($parentEventId) === strtolower($selfEventId)) {
+        unitik_json(400, ['ok' => false, 'error' => 'An event cannot be its own parent fest.']);
+    }
+
+    $stmt = $pdo->prepare(
+        'SELECT id, title, organizer_id, committee_id, event_kind
+         FROM events
+         WHERE id = :id
+         LIMIT 1'
+    );
+    $stmt->execute(['id' => $parentEventId]);
+    $parent = $stmt->fetch();
+
+    if ($parent === false) {
+        unitik_json(404, ['ok' => false, 'error' => 'Selected parent fest was not found.']);
+    }
+    if ((string) ($parent['event_kind'] ?? 'standalone') !== 'fest') {
+        unitik_json(400, ['ok' => false, 'error' => 'Sub-events can only be attached to an Umbrella Fest.']);
+    }
+    if (!unitik_can_manage_event($user, (string) ($parent['organizer_id'] ?? ''))) {
+        unitik_json(403, ['ok' => false, 'error' => 'You can only add sub-events to Umbrella Fests you own.']);
+    }
+
+    return $parent;
+}
+
+/**
  * @param array<string, mixed> $body
  * @return array{
  *   title: string,
@@ -63,6 +98,11 @@ function unitik_verify_event_committee(PDO $pdo, array $user, ?string $committee
  *   venue_url: ?string,
  *   image_url: ?string,
  *   committee_id: ?string,
+ *   event_kind: string,
+ *   parent_event_id: ?string,
+ *   team_mode: string,
+ *   team_min_size: int,
+ *   team_max_size: int,
  *   capacity: int,
  *   max_tickets_per_user: int,
  *   ticket_price: string,
@@ -111,6 +151,57 @@ function unitik_event_input(array $body): array
         $committeeId = $candidate;
     }
 
+    $eventKind = isset($body['event_kind']) && is_string($body['event_kind'])
+        ? strtolower(trim($body['event_kind']))
+        : 'standalone';
+    if (!in_array($eventKind, ['standalone', 'fest', 'sub_event'], true)) {
+        unitik_json(400, ['ok' => false, 'error' => 'Event type must be standalone, fest, or sub_event.']);
+    }
+
+    $parentEventId = null;
+    if (isset($body['parent_event_id']) && is_string($body['parent_event_id']) && trim($body['parent_event_id']) !== '') {
+        $candidateParent = strtolower(trim($body['parent_event_id']));
+        if (!unitik_is_uuid($candidateParent)) {
+            unitik_json(400, ['ok' => false, 'error' => 'Invalid parent fest id.']);
+        }
+        $parentEventId = $candidateParent;
+    }
+
+    if ($eventKind === 'sub_event' && $parentEventId === null) {
+        unitik_json(400, ['ok' => false, 'error' => 'Select a parent Umbrella Fest for this sub-event.']);
+    }
+    if ($eventKind !== 'sub_event') {
+        $parentEventId = null;
+    }
+
+    $teamMode = isset($body['team_mode']) && is_string($body['team_mode'])
+        ? strtolower(trim($body['team_mode']))
+        : 'solo';
+    if ($teamMode !== 'solo' && $teamMode !== 'team') {
+        unitik_json(400, ['ok' => false, 'error' => 'Team mode must be solo or team.']);
+    }
+    if ($eventKind === 'fest') {
+        $teamMode = 'solo';
+    }
+
+    $teamMin = 1;
+    $teamMax = 1;
+    if ($teamMode === 'team') {
+        $rawMin = $body['team_min_size'] ?? 2;
+        $rawMax = $body['team_max_size'] ?? $rawMin;
+        if (!is_numeric($rawMin) || !is_numeric($rawMax)) {
+            unitik_json(400, ['ok' => false, 'error' => 'Team min and max sizes must be numbers.']);
+        }
+        $teamMin = (int) $rawMin;
+        $teamMax = (int) $rawMax;
+        if ($teamMin < 2 || $teamMin > 30) {
+            unitik_json(400, ['ok' => false, 'error' => 'Team minimum size must be between 2 and 30 players.']);
+        }
+        if ($teamMax < $teamMin || $teamMax > 30) {
+            unitik_json(400, ['ok' => false, 'error' => 'Team maximum size must be at least the minimum and 30 or fewer.']);
+        }
+    }
+
     $maxPerUser = 5;
     if (isset($body['max_tickets_per_user']) && $body['max_tickets_per_user'] !== '') {
         if (!is_numeric($body['max_tickets_per_user'])) {
@@ -120,6 +211,10 @@ function unitik_event_input(array $body): array
         if ($maxPerUser < 1 || $maxPerUser > 10) {
             unitik_json(400, ['ok' => false, 'error' => 'Max tickets per student must be between 1 and 10.']);
         }
+    }
+
+    if ($eventKind !== 'standalone') {
+        $maxPerUser = 1;
     }
 
     $tiers = [];
@@ -195,7 +290,7 @@ function unitik_event_input(array $body): array
         }
         $tiers[] = [
             'id' => null,
-            'name' => 'General Admission',
+            'name' => $eventKind === 'fest' ? 'Main Gate Pass' : 'General Admission',
             'price' => number_format((float) $priceRaw, 2, '.', ''),
             'capacity' => $fallbackCap,
             'sort_order' => 0,
@@ -220,6 +315,11 @@ function unitik_event_input(array $body): array
         'venue_url' => $venueUrl,
         'image_url' => $imageUrl,
         'committee_id' => $committeeId,
+        'event_kind' => $eventKind,
+        'parent_event_id' => $parentEventId,
+        'team_mode' => $teamMode,
+        'team_min_size' => $teamMin,
+        'team_max_size' => $teamMax,
         'capacity' => $totalCapacity,
         'max_tickets_per_user' => $maxPerUser,
         'ticket_price' => number_format($lowestPrice ?? 0.0, 2, '.', ''),
@@ -280,12 +380,24 @@ function unitik_sync_event_tiers(PDO $pdo, string $eventId, array $tiers): void
     }
 
     $soldStmt = $pdo->prepare(
-        'SELECT tier_id, COUNT(*) AS sold
-         FROM tickets
-         WHERE event_id = :event_id AND tier_id IS NOT NULL
+        'SELECT tier_id, SUM(cnt) AS sold
+         FROM (
+             SELECT tier_id, COUNT(*) AS cnt
+             FROM tickets
+             WHERE event_id = :event_id_1 AND tier_id IS NOT NULL
+             GROUP BY tier_id
+             UNION ALL
+             SELECT tier_id, COUNT(*) AS cnt
+             FROM ticket_entitlements
+             WHERE event_id = :event_id_2 AND tier_id IS NOT NULL
+             GROUP BY tier_id
+         ) combined
          GROUP BY tier_id'
     );
-    $soldStmt->execute(['event_id' => $eventId]);
+    $soldStmt->execute([
+        'event_id_1' => $eventId,
+        'event_id_2' => $eventId,
+    ]);
     $soldByTier = [];
     foreach ($soldStmt->fetchAll() as $row) {
         if (is_array($row)) {
@@ -307,7 +419,7 @@ function unitik_sync_event_tiers(PDO $pdo, string $eventId, array $tiers): void
         $sold = $soldByTier[$existingId] ?? 0;
         if ($sold > 0) {
             throw new DomainException(
-                'Cannot remove tier "' . $existingName . '" because ' . $sold . ' ticket(s) have already been booked.'
+                'Cannot remove tier "' . $existingName . '" because ' . $sold . ' seat(s) have already been booked.'
             );
         }
         $del = $pdo->prepare('DELETE FROM ticket_tiers WHERE id = :id AND event_id = :event_id');
@@ -365,11 +477,13 @@ function unitik_fetch_tiers_for_events(array $eventIds): array
     $placeholders = implode(', ', array_fill(0, count($eventIds), '?'));
     $stmt = db()->prepare(
         "SELECT tt.id, tt.event_id, tt.name, tt.price, tt.capacity, tt.sort_order,
-                COUNT(t.id) AS sold
+                (
+                    (SELECT COUNT(*) FROM tickets t WHERE t.tier_id = tt.id)
+                    +
+                    (SELECT COUNT(*) FROM ticket_entitlements te WHERE te.tier_id = tt.id)
+                ) AS sold
          FROM ticket_tiers tt
-         LEFT JOIN tickets t ON t.tier_id = tt.id
          WHERE tt.event_id IN ({$placeholders})
-         GROUP BY tt.id, tt.event_id, tt.name, tt.price, tt.capacity, tt.sort_order
          ORDER BY tt.sort_order ASC, tt.created_at ASC"
     );
     $stmt->execute(array_values($eventIds));
@@ -436,6 +550,24 @@ function unitik_event_payload(array $row, bool $canManage, array $tiers = []): a
         'committee_name' => isset($row['committee_name']) && $row['committee_name'] !== null && $row['committee_name'] !== ''
             ? (string) $row['committee_name']
             : null,
+        'event_kind' => isset($row['event_kind']) && $row['event_kind'] !== null
+            ? (string) $row['event_kind']
+            : 'standalone',
+        'parent_event_id' => isset($row['parent_event_id']) && $row['parent_event_id'] !== null && $row['parent_event_id'] !== ''
+            ? (string) $row['parent_event_id']
+            : null,
+        'parent_event_title' => isset($row['parent_event_title']) && $row['parent_event_title'] !== null && $row['parent_event_title'] !== ''
+            ? (string) $row['parent_event_title']
+            : null,
+        'team_mode' => isset($row['team_mode']) && $row['team_mode'] !== null
+            ? (string) $row['team_mode']
+            : 'solo',
+        'team_min_size' => isset($row['team_min_size']) && $row['team_min_size'] !== null
+            ? (int) $row['team_min_size']
+            : 1,
+        'team_max_size' => isset($row['team_max_size']) && $row['team_max_size'] !== null
+            ? (int) $row['team_max_size']
+            : 1,
         'capacity' => $totalCapacity,
         'sold_count' => $totalSold,
         'remaining_seats' => max(0, $totalCapacity - $totalSold),
@@ -458,13 +590,16 @@ function unitik_find_event(string $id): ?array
     $stmt = db()->prepare(
         'SELECT e.id, e.title, e.description, e.event_date, e.organizer_id, e.venue_id,
                 e.image_url, e.max_tickets_per_user, e.committee_id,
+                e.event_kind, e.parent_event_id, e.team_mode, e.team_min_size, e.team_max_size,
                 v.venue_name AS venue, v.venue_url, v.max_capacity AS venue_capacity,
                 o.full_name AS organizer_name,
-                c.name AS committee_name
+                c.name AS committee_name,
+                pe.title AS parent_event_title
          FROM events e
          LEFT JOIN venues v ON v.id = e.venue_id
          LEFT JOIN organizers o ON o.id = e.organizer_id
          LEFT JOIN committees c ON c.id = e.committee_id
+         LEFT JOIN events pe ON pe.id = e.parent_event_id
          WHERE e.id = :id
          LIMIT 1'
     );

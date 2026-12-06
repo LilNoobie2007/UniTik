@@ -14,7 +14,15 @@ $pdo = null;
 try {
     $user = unitik_require_planner();
     $pdo = db();
-    $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+
+    if ($input['event_kind'] === 'sub_event' && $input['parent_event_id'] !== null) {
+        $parentFest = unitik_verify_parent_fest($pdo, $user, $input['parent_event_id']);
+        $committeeId = isset($parentFest['committee_id']) && $parentFest['committee_id'] !== null && $parentFest['committee_id'] !== ''
+            ? (string) $parentFest['committee_id']
+            : null;
+    } else {
+        $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+    }
 
     $pdo->beginTransaction();
 
@@ -22,11 +30,15 @@ try {
 
     $stmt = $pdo->prepare(
         'INSERT INTO events (
-            id, organizer_id, committee_id, title, description, event_date, venue_id,
+            id, organizer_id, committee_id, parent_event_id, event_kind,
+            team_mode, team_min_size, team_max_size,
+            title, description, event_date, venue_id,
             ticket_price, image_url, max_tickets_per_user, status
          )
          VALUES (
-            gen_random_uuid(), :organizer_id, :committee_id, :title, :description, :event_date, :venue_id,
+            gen_random_uuid(), :organizer_id, :committee_id, :parent_event_id, :event_kind,
+            :team_mode, :team_min_size, :team_max_size,
+            :title, :description, :event_date, :venue_id,
             :ticket_price, :image_url, :max_tickets_per_user, :status
          )
          RETURNING id'
@@ -35,6 +47,11 @@ try {
     $stmt->execute([
         'organizer_id' => $user['id'],
         'committee_id' => $committeeId,
+        'parent_event_id' => $input['parent_event_id'],
+        'event_kind' => $input['event_kind'],
+        'team_mode' => $input['team_mode'],
+        'team_min_size' => $input['team_min_size'],
+        'team_max_size' => $input['team_max_size'],
         'title' => $input['title'],
         'description' => $input['description'],
         'event_date' => $input['event_date'],
@@ -81,4 +98,4 @@ try {
         $pdo->rollBack();
     }
     unitik_json(500, ['ok' => false, 'error' => 'Database connection failed.']);
-}
+}   
