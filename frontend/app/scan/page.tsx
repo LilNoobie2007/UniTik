@@ -1,20 +1,48 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Camera,
   CameraOff,
   CheckCircle2,
   Clock,
+  Flag,
+  Hash,
   MapPin,
   ScanLine,
   ShieldAlert,
+  ShieldCheck,
   UserRound,
+  Users,
 } from "lucide-react";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+
+type CheckpointEvent = {
+  id: string;
+  title: string;
+  event_date: string;
+  venue: string;
+  event_kind?: "standalone" | "fest" | "sub_event";
+  parent_event_id?: string | null;
+  parent_event_title?: string | null;
+  committee_id?: string | null;
+  team_mode?: "solo" | "team";
+  can_manage?: boolean;
+};
+
+type EntitlementItem = {
+  id: string;
+  event_id: string;
+  title: string;
+  event_kind: string;
+  tier_name: string;
+  team_name: string | null;
+  is_auto_gate: boolean;
+  is_scanned: boolean;
+};
 
 type ScannedTicket = {
   event_id: string;
@@ -24,15 +52,24 @@ type ScannedTicket = {
   venue: string;
   ticket_code: string;
   is_scanned: boolean;
+  is_master_pass?: boolean;
+  entitlements?: EntitlementItem[];
 };
 
 type ScanResponse = {
   ok: true;
   already_scanned: boolean;
+  signature_verified?: boolean;
   first_scanned_at: string | null;
   gate_identifier: string;
+  checkpoint_event_id?: string;
+  checkpoint_title?: string;
+  checkpoint_kind?: string;
+  checkpoint_tier_name?: string;
+  team_name?: string | null;
   holder_name: string | null;
   holder_email: string | null;
+  holder_roll_number?: string | null;
   ticket: ScannedTicket;
 };
 
@@ -40,8 +77,13 @@ type ScanVerdict =
   | {
       kind: "admitted";
       code: string;
+      signatureVerified: boolean;
+      checkpointTitle: string;
+      checkpointTier: string;
+      teamName: string | null;
       holderName: string | null;
       holderEmail: string | null;
+      holderRoll: string | null;
       ticket: ScannedTicket;
       gate: string;
       at: string;
@@ -49,8 +91,11 @@ type ScanVerdict =
   | {
       kind: "duplicate";
       code: string;
+      checkpointTitle: string;
+      teamName: string | null;
       holderName: string | null;
       holderEmail: string | null;
+      holderRoll: string | null;
       ticket: ScannedTicket;
       firstScannedAt: string | null;
       gate: string;
@@ -59,6 +104,7 @@ type ScanVerdict =
   | {
       kind: "denied";
       code: string;
+      checkpointTitle: string;
       reason: string;
       gate: string;
       at: string;
@@ -107,6 +153,8 @@ function formatEventDate(value: string): string {
 
 export default function ScanPage() {
   const { user, status: authStatus, error: authError } = useAuth();
+  const [checkpoints, setCheckpoints] = useState<CheckpointEvent[]>([]);
+  const [checkpointId, setCheckpointId] = useState("");
   const [gateName, setGateName] = useState("Main Gate");
   const [manualCode, setManualCode] = useState("");
   const [verifying, setVerifying] = useState(false);
@@ -122,11 +170,91 @@ export default function ScanPage() {
   const rafRef = useRef<number | null>(null);
   const lastScannedRef = useRef<{ code: string; ts: number }>({ code: "", ts: 0 });
   const verifyingRef = useRef(false);
+  const gateNameRef = useRef(gateName);
+  const checkpointIdRef = useRef(checkpointId);
+
+  useEffect(() => {
+    gateNameRef.current = gateName;
+  }, [gateName]);
+
+  useEffect(() => {
+    checkpointIdRef.current = checkpointId;
+  }, [checkpointId]);
 
   useEffect(() => {
     document.title = "Gate Scanner · UniTik";
     setNativeScanSupported(getBarcodeDetectorCtor() !== null);
   }, []);
+
+  const canScan =
+    user?.role === "organizer" || user?.role === "admin" || Boolean(user?.can_scan);
+
+  // Load scannable checkpoints (standalone events, umbrella fests, and sub-events)
+  useEffect(() => {
+    if (authStatus !== "authenticated" || !user || !canScan) return;
+
+    let cancelled = false;
+    api<{ ok: true; events: CheckpointEvent[] }>("/events/list.php")
+      .then((res) => {
+        if (cancelled) return;
+        const myCommitteeIds = new Set((user.committees ?? []).map((c) => c.id));
+        const scannable = res.events.filter((ev) => {
+          if (user.role === "admin") return true;
+          if (ev.can_manage) return true;
+          if (ev.committee_id && myCommitteeIds.has(ev.committee_id)) return true;
+          return false;
+        });
+        setCheckpoints(scannable);
+      })
+      .catch(() => {
+        // Scanner still works in Auto / Standalone mode if event list fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, user, canScan]);
+
+  const { festsWithSubs, standaloneCheckpoints, activeCheckpoint } = useMemo(() => {
+    const fests = checkpoints.filter((e) => e.event_kind === "fest");
+    const subsByParent: Record<string, CheckpointEvent[]> = {};
+    for (const ev of checkpoints) {
+      if (ev.event_kind === "sub_event" && ev.parent_event_id) {
+        if (!subsByParent[ev.parent_event_id]) subsByParent[ev.parent_event_id] = [];
+        subsByParent[ev.parent_event_id].push(ev);
+      }
+    }
+    const grouped = fests.map((fest) => ({
+      fest,
+      subs: subsByParent[fest.id] ?? [],
+    }));
+    const standalone = checkpoints.filter(
+      (e) => !e.event_kind || e.event_kind === "standalone"
+    );
+    const active = checkpoints.find((e) => e.id === checkpointId) ?? null;
+
+    return {
+      festsWithSubs: grouped,
+      standaloneCheckpoints: standalone,
+      activeCheckpoint: active,
+    };
+  }, [checkpoints, checkpointId]);
+
+  const activeCheckpointLabel = useMemo(() => {
+    if (!activeCheckpoint) return "Auto · Standalone Only";
+    if (activeCheckpoint.event_kind === "fest") {
+      return `${activeCheckpoint.title} · Main Gate`;
+    }
+    if (activeCheckpoint.event_kind === "sub_event" && activeCheckpoint.parent_event_title) {
+      return `${activeCheckpoint.parent_event_title} → ${activeCheckpoint.title}`;
+    }
+    return activeCheckpoint.title;
+  }, [activeCheckpoint]);
+
+  const activeCheckpointLabelRef = useRef(activeCheckpointLabel);
+  useEffect(() => {
+    activeCheckpointLabelRef.current = activeCheckpointLabel;
+  }, [activeCheckpointLabel]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -149,67 +277,77 @@ export default function ScanPage() {
     };
   }, [stopCamera]);
 
-  const verifyCode = useCallback(
-    async (raw: string) => {
-      const code = raw.trim().toUpperCase();
-      if (code === "" || verifyingRef.current) return;
+  const verifyCode = useCallback(async (raw: string) => {
+    const code = raw.trim().toUpperCase();
+    if (code === "" || verifyingRef.current) return;
 
-      verifyingRef.current = true;
-      setVerifying(true);
-      const activeGate = gateName.trim() || "Main Gate";
-      const nowIso = new Date().toISOString();
+    verifyingRef.current = true;
+    setVerifying(true);
+    const activeGate = gateNameRef.current.trim() || "Main Gate";
+    const selectedCheckpoint = checkpointIdRef.current;
+    const cpLabel = activeCheckpointLabelRef.current;
+    const nowIso = new Date().toISOString();
 
-      try {
-        const res = await api<ScanResponse>("/tickets/scan.php", {
-          method: "POST",
-          body: JSON.stringify({
-            ticket_code: code,
-            gate_identifier: activeGate,
-          }),
-        });
+    try {
+      const res = await api<ScanResponse>("/tickets/scan.php", {
+        method: "POST",
+        body: JSON.stringify({
+          ticket_code: code,
+          gate_identifier: activeGate,
+          ...(selectedCheckpoint !== "" ? { checkpoint_event_id: selectedCheckpoint } : {}),
+        }),
+      });
 
-        const nextVerdict: ScanVerdict = res.already_scanned
-          ? {
-              kind: "duplicate",
-              code: res.ticket.ticket_code,
-              holderName: res.holder_name,
-              holderEmail: res.holder_email,
-              ticket: res.ticket,
-              firstScannedAt: res.first_scanned_at,
-              gate: res.gate_identifier,
-              at: nowIso,
-            }
-          : {
-              kind: "admitted",
-              code: res.ticket.ticket_code,
-              holderName: res.holder_name,
-              holderEmail: res.holder_email,
-              ticket: res.ticket,
-              gate: res.gate_identifier,
-              at: nowIso,
-            };
+      const resolvedTitle = res.checkpoint_title || res.ticket.title;
+      const nextVerdict: ScanVerdict = res.already_scanned
+        ? {
+            kind: "duplicate",
+            code: res.ticket.ticket_code,
+            checkpointTitle: resolvedTitle,
+            teamName: res.team_name ?? null,
+            holderName: res.holder_name,
+            holderEmail: res.holder_email,
+            holderRoll: res.holder_roll_number ?? null,
+            ticket: res.ticket,
+            firstScannedAt: res.first_scanned_at,
+            gate: res.gate_identifier,
+            at: nowIso,
+          }
+        : {
+            kind: "admitted",
+            code: res.ticket.ticket_code,
+            signatureVerified: Boolean(res.signature_verified),
+            checkpointTitle: resolvedTitle,
+            checkpointTier: res.checkpoint_tier_name || "General Admission",
+            teamName: res.team_name ?? null,
+            holderName: res.holder_name,
+            holderEmail: res.holder_email,
+            holderRoll: res.holder_roll_number ?? null,
+            ticket: res.ticket,
+            gate: res.gate_identifier,
+            at: nowIso,
+          };
 
-        setVerdict(nextVerdict);
-        setHistory((prev) => [nextVerdict, ...prev].slice(0, 25));
-      } catch (err: unknown) {
-        const reason =
-          err instanceof ApiError ? err.message : "The campus server didn't answer.";
-        const denied: ScanVerdict = {
-          kind: "denied",
-          code,
-          reason,
-          gate: activeGate,
-          at: nowIso,
-        };
-        setVerdict(denied);
-        setHistory((prev) => [denied, ...prev].slice(0, 25));
-      } finally {
-        verifyingRef.current = false;
-        setVerifying(false);
-      }
-    },
-    [gateName]
-  );
+      setVerdict(nextVerdict);
+      setHistory((prev) => [nextVerdict, ...prev].slice(0, 25));
+    } catch (err: unknown) {
+      const reason =
+        err instanceof ApiError ? err.message : "The campus server didn't answer.";
+      const denied: ScanVerdict = {
+        kind: "denied",
+        code,
+        checkpointTitle: cpLabel,
+        reason,
+        gate: activeGate,
+        at: nowIso,
+      };
+      setVerdict(denied);
+      setHistory((prev) => [denied, ...prev].slice(0, 25));
+    } finally {
+      verifyingRef.current = false;
+      setVerifying(false);
+    }
+  }, []);
 
   const startCamera = useCallback(async () => {
     setCameraError("");
@@ -286,14 +424,12 @@ export default function ScanPage() {
 
   const admittedCount = history.filter((item) => item.kind === "admitted").length;
   const blockedCount = history.length - admittedCount;
-  const canScan =
-    user?.role === "organizer" || user?.role === "admin" || Boolean(user?.can_scan);
 
   return (
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
       <p className="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.2em] text-muted">
         <ScanLine className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-        Gate Operations · Live Check-In
+        Gate Operations · Checkpoint Scanner
       </p>
 
       {authStatus === "loading" ? (
@@ -366,8 +502,8 @@ export default function ScanPage() {
                 Door scanner.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Scan student QR stubs or enter pass codes directly. Every check-in is written to
-                the immutable gate log.
+                Pick your Active Checkpoint for Umbrella Fest Main Gates and Sub-Events, or leave
+                on Auto for standalone passes.
               </p>
             </div>
 
@@ -392,7 +528,7 @@ export default function ScanPage() {
           </div>
 
           <div className="grid items-start gap-8 lg:grid-cols-12">
-            {/* Left: Camera & Manual Code Desk */}
+            {/* Left: Checkpoint Picker, Camera & Manual Code Desk */}
             <div className="space-y-6 lg:col-span-6">
               <div className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]">
                 <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
@@ -422,14 +558,70 @@ export default function ScanPage() {
                   </button>
                 </div>
 
-                <div className="p-5 space-y-5">
+                <div className="p-5 space-y-4">
+                  {/* Active Checkpoint Picker */}
+                  <div>
+                    <label
+                      htmlFor="checkpoint-select"
+                      className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"
+                    >
+                      <Flag className="h-3 w-3 text-accent" strokeWidth={2} />
+                      Active Checkpoint (Required for Master Fest QRs)
+                    </label>
+                    <select
+                      id="checkpoint-select"
+                      value={checkpointId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setCheckpointId(nextId);
+                        const found = checkpoints.find((c) => c.id === nextId);
+                        if (found) {
+                          setGateName(
+                            found.event_kind === "fest"
+                              ? `${found.title} · Main Gate`
+                              : `${found.title} (${found.venue})`
+                          );
+                        } else {
+                          setGateName("Main Gate");
+                        }
+                      }}
+                      className="mt-1.5 h-11 w-full rounded-card border border-fg bg-bg px-3 font-mono text-xs font-semibold text-fg focus:border-accent"
+                    >
+                      <option value="">Auto · Standalone Events Only</option>
+
+                      {festsWithSubs.map(({ fest, subs }) => (
+                        <optgroup key={fest.id} label={`FEST · ${fest.title}`}>
+                          <option value={fest.id}>
+                            ★ {fest.title} — Main Gate Pass
+                          </option>
+                          {subs.map((sub) => (
+                            <option key={sub.id} value={sub.id}>
+                              ↳ {sub.title}
+                              {sub.team_mode === "team" ? " [TEAM]" : ""} · {sub.venue}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+
+                      {standaloneCheckpoints.length > 0 ? (
+                        <optgroup label="STANDALONE EVENTS">
+                          {standaloneCheckpoints.map((ev) => (
+                            <option key={ev.id} value={ev.id}>
+                              {ev.title} · {ev.venue}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ) : null}
+                    </select>
+                  </div>
+
                   {/* Gate Label Input */}
                   <div>
                     <label
                       htmlFor="gate-id"
                       className="block font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"
                     >
-                      Gate Identifier (Logged on Audit)
+                      Gate / Desk Label (Logged on Audit)
                     </label>
                     <input
                       id="gate-id"
@@ -437,7 +629,7 @@ export default function ScanPage() {
                       maxLength={100}
                       value={gateName}
                       onChange={(e) => setGateName(e.target.value)}
-                      placeholder="e.g. Main Gate · Auditorium North"
+                      placeholder="e.g. Main Gate · Football Turf Desk 1"
                       className="mt-1.5 h-10 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs text-fg focus:border-fg"
                     />
                   </div>
@@ -450,6 +642,10 @@ export default function ScanPage() {
                       muted
                       className={`h-full w-full object-cover ${cameraOn ? "block" : "hidden"}`}
                     />
+
+                    <div className="pointer-events-none absolute left-3 top-3 rounded-sm bg-black/75 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#f6f4ef]">
+                      Armed: {activeCheckpointLabel}
+                    </div>
 
                     {!cameraOn ? (
                       <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-[#f6f4ef]">
@@ -497,7 +693,7 @@ export default function ScanPage() {
                         type="text"
                         value={manualCode}
                         onChange={(e) => setManualCode(e.target.value)}
-                        placeholder="Enter pass code…"
+                        placeholder="Enter pass code or UT1 token…"
                         autoComplete="off"
                         className="h-11 flex-1 rounded-card border border-line bg-bg px-4 font-mono text-sm uppercase tracking-widest text-fg placeholder:normal-case placeholder:tracking-normal placeholder:text-muted/60 focus:border-fg"
                       />
@@ -523,8 +719,8 @@ export default function ScanPage() {
                     Awaiting First Scan
                   </p>
                   <p className="mt-2 max-w-xs text-sm text-muted">
-                    Verified admissions stamp green. Duplicate or invalid codes trigger an instant
-                    vermilion halt.
+                    Verified checkpoint admissions stamp green. Unregistered sub-events, duplicates,
+                    or forged signatures halt in vermilion.
                   </p>
                 </div>
               ) : verdict.kind === "admitted" ? (
@@ -542,23 +738,48 @@ export default function ScanPage() {
                     </span>
                   </div>
                   <div className="p-6 space-y-4">
-                    <div>
-                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-                        Pass Code
-                      </p>
-                      <p className="mt-0.5 font-mono text-xl font-bold tracking-[0.16em] text-fg">
-                        {verdict.code}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                          Pass Code · {verdict.checkpointTier}
+                        </p>
+                        <p className="mt-0.5 font-mono text-xl font-bold tracking-[0.16em] text-fg">
+                          {verdict.code}
+                        </p>
+                      </div>
+                      {verdict.signatureVerified ? (
+                        <span className="inline-flex items-center gap-1 border border-stamp px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-stamp">
+                          <ShieldCheck className="h-3 w-3" strokeWidth={2} />
+                          HMAC-SHA256 Verified
+                        </span>
+                      ) : null}
                     </div>
 
                     <div className="border-t border-dashed border-line pt-4 space-y-2 text-sm">
-                      <p className="font-display text-2xl font-bold text-fg">
-                        {verdict.ticket.title}
+                      <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-stamp">
+                        Checkpoint Admitted
                       </p>
+                      <p className="font-display text-2xl font-bold text-fg">
+                        {verdict.checkpointTitle}
+                      </p>
+
+                      {verdict.teamName ? (
+                        <p className="inline-flex items-center gap-1.5 border border-fg bg-bg px-2.5 py-1 font-mono text-xs font-bold uppercase tracking-wider text-fg">
+                          <Users className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                          Team: {verdict.teamName}
+                        </p>
+                      ) : null}
+
                       {verdict.holderName ? (
-                        <p className="flex items-center gap-2 font-medium text-fg">
+                        <p className="flex flex-wrap items-center gap-2 font-medium text-fg">
                           <UserRound className="h-4 w-4 text-stamp" strokeWidth={1.75} />
                           {verdict.holderName}
+                          {verdict.holderRoll ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-bold text-fg">
+                              <Hash className="h-3 w-3 text-muted" />
+                              {verdict.holderRoll}
+                            </span>
+                          ) : null}
                           {verdict.holderEmail ? (
                             <span className="font-mono text-xs text-muted">
                               ({verdict.holderEmail})
@@ -566,11 +787,35 @@ export default function ScanPage() {
                           ) : null}
                         </p>
                       ) : null}
+
                       <p className="flex items-center gap-2 text-xs text-muted">
                         <MapPin className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
                         {verdict.ticket.venue} · {formatEventDate(verdict.ticket.event_date)}
                       </p>
                     </div>
+
+                    {verdict.ticket.entitlements && verdict.ticket.entitlements.length > 0 ? (
+                      <div className="border-t border-dashed border-line pt-4">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                          Master Fest Pass Entitlements
+                        </p>
+                        <ul className="mt-2 flex flex-wrap gap-1.5">
+                          {verdict.ticket.entitlements.map((ent) => (
+                            <li
+                              key={ent.id}
+                              className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                ent.is_scanned
+                                  ? "border-stamp bg-stamp/10 text-stamp"
+                                  : "border-line bg-bg text-muted"
+                              }`}
+                            >
+                              {ent.is_scanned ? "✓" : "○"}{" "}
+                              {ent.event_kind === "fest" ? "Main Gate" : ent.title}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                   </div>
                 </article>
               ) : verdict.kind === "duplicate" ? (
@@ -597,11 +842,17 @@ export default function ScanPage() {
                     </p>
                     <div className="border-t border-dashed border-line pt-4 space-y-1.5 text-sm">
                       <p className="font-display text-xl font-bold text-fg">
-                        {verdict.ticket.title}
+                        {verdict.checkpointTitle}
                       </p>
+                      {verdict.teamName ? (
+                        <p className="font-mono text-xs font-bold text-fg">
+                          Team: {verdict.teamName}
+                        </p>
+                      ) : null}
                       {verdict.holderName ? (
                         <p className="text-xs text-muted">
                           Holder: <strong className="text-fg">{verdict.holderName}</strong>
+                          {verdict.holderRoll ? ` · ${verdict.holderRoll}` : ""}
                         </p>
                       ) : null}
                     </div>
@@ -625,7 +876,10 @@ export default function ScanPage() {
                     <p className="font-mono text-base font-bold tracking-widest text-fg">
                       {verdict.code}
                     </p>
-                    <p className="text-sm text-muted">{verdict.reason}</p>
+                    <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                      Checkpoint: {verdict.checkpointTitle}
+                    </p>
+                    <p className="text-sm text-fg">{verdict.reason}</p>
                   </div>
                 </article>
               )}
@@ -653,11 +907,15 @@ export default function ScanPage() {
                         className="flex items-center justify-between gap-3 px-5 py-3 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="truncate font-mono font-bold text-fg">{item.code}</p>
+                          <p className="truncate font-mono font-bold text-fg">
+                            {item.code} · {item.checkpointTitle}
+                          </p>
                           <p className="truncate text-muted">
                             {item.kind === "denied"
                               ? item.reason
-                              : item.holderName || item.ticket.title}
+                              : `${item.holderName || item.ticket.title}${
+                                  item.teamName ? ` [${item.teamName}]` : ""
+                                }`}
                           </p>
                         </div>
                         <div className="shrink-0 text-right">
