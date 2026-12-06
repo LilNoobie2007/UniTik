@@ -126,4 +126,4 @@ try {
     unitik_json(500, ['ok' => false, 'error' => 'Could not update invitation.']);
 } catch (RuntimeException) {
     unitik_json(500, ['ok' => false, 'error' => 'Database connection failed.']);
-}
+}   
