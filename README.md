@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-2.6_(Committee_OS)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.7_(Umbrella_Fests_&_Teams)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/Python_3.11-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 **Discover. Book. Validate.**  
-UniTik is a zero-trust campus ticketing and committee operations platform built to handle student event discovery, multi-tier seat reservations, cryptographic QR verification, automated SMTP pass delivery, hierarchical committee onboarding, organizer governance, and real-time gate telemetry.
+UniTik is a zero-trust campus ticketing and committee operations platform built to handle student event discovery, multi-tier seat reservations, unified Umbrella Fest Master QRs, cryptographic QR verification, automated SMTP pass delivery, hierarchical committee onboarding, organizer governance, and real-time gate telemetry.
 
 ---
 
@@ -16,8 +16,8 @@ UniTik is a zero-trust campus ticketing and committee operations platform built 
 
 The Next.js client never communicates directly with the database. All identity is managed via `HttpOnly` sessions with synchronizer `X-CSRF-Token` protection, and all transactions are routed through a hardened PHP/PDO Backend-For-Frontend (BFF):
 
-* **Frontend (`Next.js`):** Renders the Editorial Ticket Stub UI, Committee OS org chart and onboarding flows, deduplicated `AuthProvider` state, and live camera QR scanning.
-* **Core BFF (`PHP 8.2 / PDO`):** Enforces RBAC, CSRF tokens, rate limiting, brute-force lockouts, HMAC-SHA256 QR signing, concurrency-safe `SELECT ... FOR UPDATE` seat bookings on PostgreSQL, and PHPMailer SMTP delivery.
+* **Frontend (`Next.js`):** Renders the Editorial Ticket Stub UI, Committee OS org chart and onboarding flows, unified Umbrella Fest wallet cards, deduplicated `AuthProvider` state, and checkpoint-aware live camera QR scanning.
+* **Core BFF (`PHP 8.2 / PDO`):** Enforces RBAC, CSRF tokens, rate limiting, brute-force lockouts, HMAC-SHA256 QR signing, concurrency-safe `SELECT ... FOR UPDATE` seat bookings and fest entitlements on PostgreSQL, and PHPMailer SMTP delivery.
 * **Pass Engine (`Python 3.11`):** Dedicated microservice running on `:8001` that composites high-DPI downloadable PNG ticket stubs via Pillow.
 * **Gate Radar (`Go`):** Lock-free atomic telemetry service running on `:8002` for real-time gate scan velocity tracking and live admin monitoring.
 
@@ -47,7 +47,7 @@ The Next.js client never communicates directly with the database. All identity i
 | Milestone | Scope & Deliverables | Status |
 | :--- | :--- | :---: |
 | **Milestone 15** | **Committee OS:** Teacher-owned committees, multi-dept VCPs, 7-day PHPMailer invite links, auto-register/promote onboarding, and committee-wide `/scan` | ✔️ |
-| **Milestone 16** | **Umbrella Fest Passes:** Parent/child fest events, single inclusive Master QR per student per fest (`ticket_entitlements`), auto Gate Pass, optional `team_name`, and checkpoint-aware `/scan` | ❌ |
+| **Milestone 16** | **Umbrella Fest Passes:** Parent/child fest events, single inclusive Master QR per student per fest (`ticket_entitlements`), auto Gate Pass, optional `team_name`, and checkpoint-aware `/scan` | ✔️ |
 | **Milestone 17** | **Dept Schedules & Geofenced Attendance:** Core/Head tasks & meetings plus hybrid GPS Haversine + 4-digit room PIN + manual override attendance | ❌ |
 | **Milestone 18** | **PR College Blacklisting:** Canonical `colleges` table, OTP-locked `students.college_id`, PR/Core blacklist manager, silent feed filtering, and `403` booking gate | ❌ |
 
@@ -73,8 +73,8 @@ UniTik/
 │   ├── assets/             # System images and generated assets
 │   ├── committee/          # Committee OS CRUD, multi-dept VCPs, 7-day invites, and roster RBAC
 │   ├── core/               # PDO DB connection, Security (CORS/Sessions/CSRF/Rate Limit), OTP & PHPMailer
-│   ├── events/             # Event creation, tier sync, committee linking, updates, and feeds
-│   ├── tickets/            # Transactional booking, SMTP pass delivery, PNG proxy, telemetry, and scanning
+│   ├── events/             # Standalone, Umbrella Fest, sub-event, team config, tier sync, and committee linking
+│   ├── tickets/            # Transactional Master QR booking, entitlements, SMTP pass delivery, PNG proxy & checkpoint scan
 │   └── uploads/            # Local storage for uploaded organizer ID cards
 ├── docs/
 │   ├── diagrams/           # UML, ERD, and System Architecture Diagrams
@@ -85,12 +85,12 @@ UniTik/
 │   │   ├── apply/          # Student-to-organizer application form
 │   │   ├── committee/      # Committee OS Org Chart, department CRUD, invite desk, and roster
 │   │   ├── dashboard/      # Account pass overview, OTP verification, and workspace links
-│   │   ├── events/         # Organizer event, multi-tier, and committee-link management desk
+│   │   ├── events/         # Organizer standalone, Umbrella Fest, sub-event, and team publisher desk
 │   │   ├── invite/         # Single-use committee invitation preview, signup & role-upgrade route
 │   │   ├── login/          # Session sign-in and self-service OTP password reset flow
-│   │   ├── scan/           # Live camera and manual cryptographic gate QR scanner
+│   │   ├── scan/           # Checkpoint-aware live camera and manual cryptographic gate QR scanner
 │   │   ├── signup/         # Student account registration with campus roll number
-│   │   └── wallet/         # Student tier selector, live-synced QR wallet, email & PNG download
+│   │   └── wallet/         # Grouped fest discovery, Master Fest QR cards, team booking, email & PNG download
 │   ├── components/         # Shared UI components (Navbar, TicketEventCard)
 │   ├── lib/                # API fetch wrapper (`api.ts`) and `AuthProvider` (`auth-context.tsx`)
 │   └── scripts/            # Styled local dev stack banner (`banner.mjs`)

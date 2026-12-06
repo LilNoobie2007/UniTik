@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeCanvas } from "qrcode.react";
 import {
   ArrowUpRight,
@@ -9,15 +9,20 @@ import {
   Clock,
   Download,
   Expand,
+  Layers,
   Mail,
   MapPin,
   ShieldAlert,
   ShieldCheck,
   Ticket,
+  Users,
   X,
 } from "lucide-react";
 import {
+  formatTeamRange,
   formatTierPrice,
+  type EventKind,
+  type TeamMode,
   type TicketTier,
 } from "../../components/TicketEventCard";
 import { ApiError, api } from "../../lib/api";
@@ -31,6 +36,14 @@ type CampusEvent = {
   venue: string;
   venue_url?: string | null;
   image_url?: string | null;
+  committee_id?: string | null;
+  committee_name?: string | null;
+  event_kind?: EventKind;
+  parent_event_id?: string | null;
+  parent_event_title?: string | null;
+  team_mode?: TeamMode;
+  team_min_size?: number;
+  team_max_size?: number;
   capacity?: number;
   sold_count?: number;
   remaining_seats?: number;
@@ -38,6 +51,24 @@ type CampusEvent = {
   organizer_name: string;
   can_manage: boolean;
   tiers?: TicketTier[];
+};
+
+type Entitlement = {
+  id: string;
+  event_id: string;
+  title: string;
+  event_kind: string;
+  event_date: string;
+  venue: string;
+  tier_id: string | null;
+  tier_name: string;
+  tier_price: string;
+  team_name: string | null;
+  is_auto_gate: boolean;
+  is_scanned: boolean;
+  scanned_at: string | null;
+  scanned_gate: string | null;
+  granted_at: string | null;
 };
 
 type Pass = {
@@ -52,22 +83,32 @@ type Pass = {
   tier_id?: string | null;
   tier_name?: string;
   tier_price?: string;
+  event_kind?: EventKind;
+  is_master_pass?: boolean;
+  team_name?: string | null;
+  entitlements?: Entitlement[];
   issued_at?: string | null;
+};
+
+type TierSnapshot = {
+  id: string;
+  name: string;
+  price: string;
+  capacity: number;
+  sold: number;
+  remaining: number;
 };
 
 type BookResponse = {
   ok: true;
   ticket: Pass;
+  pass_merged?: boolean;
+  auto_gate_added?: boolean;
+  booked_event_id?: string;
   email_sent?: boolean;
   email_error?: string | null;
-  tier?: {
-    id: string;
-    name: string;
-    price: string;
-    capacity: number;
-    sold: number;
-    remaining: number;
-  };
+  tier?: TierSnapshot;
+  gate_tier?: (TierSnapshot & { event_id: string }) | null;
 };
 
 type NoticeBanner = {
@@ -114,11 +155,36 @@ function defaultTierId(event: CampusEvent): string {
   return available?.id ?? tiers[0]?.id ?? "";
 }
 
+function applyTierSnapshot(
+  list: CampusEvent[],
+  targetEventId: string,
+  snapshot: TierSnapshot
+): CampusEvent[] {
+  return list.map((ev) => {
+    if (ev.id !== targetEventId) return ev;
+    const nextTiers = (ev.tiers ?? []).map((t) =>
+      t.id === snapshot.id
+        ? { ...t, sold: snapshot.sold, remaining: snapshot.remaining }
+        : t
+    );
+    const totalCap = nextTiers.reduce((sum, t) => sum + t.capacity, 0);
+    const totalSold = nextTiers.reduce((sum, t) => sum + t.sold, 0);
+    return {
+      ...ev,
+      tiers: nextTiers,
+      capacity: totalCap || ev.capacity,
+      sold_count: totalSold,
+      remaining_seats: Math.max(0, totalCap - totalSold),
+    };
+  });
+}
+
 export default function WalletPage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [events, setEvents] = useState<CampusEvent[]>([]);
   const [tickets, setTickets] = useState<Pass[]>([]);
   const [selectedTiers, setSelectedTiers] = useState<Record<string, string>>({});
+  const [teamNames, setTeamNames] = useState<Record<string, string>>({});
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
@@ -188,7 +254,14 @@ export default function WalletPage() {
     };
   }, [authStatus, user?.role]);
 
-  const hasUnscannedPasses = tickets.some((t) => !t.is_scanned);
+  const hasUnscannedPasses = useMemo(
+    () =>
+      tickets.some(
+        (t) =>
+          !t.is_scanned || (t.entitlements ?? []).some((ent) => !ent.is_scanned)
+      ),
+    [tickets]
+  );
 
   useEffect(() => {
     if (authStatus !== "authenticated" || user?.role !== "student") return;
@@ -219,56 +292,130 @@ export default function WalletPage() {
     };
   }, [authStatus, user?.role, hasUnscannedPasses, syncTickets]);
 
-  async function book(eventId: string, tierId: string) {
-    setBookingId(eventId);
+  const { festGroups, standaloneEvents, orphanSubEvents } = useMemo(() => {
+    const fests = events.filter((e) => e.event_kind === "fest");
+    const festIds = new Set(fests.map((f) => f.id));
+    const subsByParent: Record<string, CampusEvent[]> = {};
+    const orphans: CampusEvent[] = [];
+
+    for (const ev of events) {
+      if (ev.event_kind === "sub_event") {
+        if (ev.parent_event_id && festIds.has(ev.parent_event_id)) {
+          if (!subsByParent[ev.parent_event_id]) subsByParent[ev.parent_event_id] = [];
+          subsByParent[ev.parent_event_id].push(ev);
+        } else {
+          orphans.push(ev);
+        }
+      }
+    }
+
+    return {
+      festGroups: fests.map((fest) => ({
+        fest,
+        subEvents: subsByParent[fest.id] ?? [],
+      })),
+      standaloneEvents: events.filter((e) => !e.event_kind || e.event_kind === "standalone"),
+      orphanSubEvents: orphans,
+    };
+  }, [events]);
+
+  // Track which fest/sub-event IDs are already unlocked on the student's Master QRs
+  const { entitledEventIds, masterPassByFestId, standaloneHeldCounts } = useMemo(() => {
+    const unlocked = new Set<string>();
+    const masterByFest: Record<string, Pass> = {};
+    const standaloneCounts: Record<string, number> = {};
+
+    for (const t of tickets) {
+      const ents = t.entitlements ?? [];
+      if (t.is_master_pass || t.event_kind === "fest" || ents.length > 0) {
+        masterByFest[t.event_id] = t;
+        for (const ent of ents) {
+          unlocked.add(ent.event_id);
+        }
+      } else {
+        standaloneCounts[t.event_id] = (standaloneCounts[t.event_id] || 0) + 1;
+      }
+    }
+
+    return {
+      entitledEventIds: unlocked,
+      masterPassByFestId: masterByFest,
+      standaloneHeldCounts: standaloneCounts,
+    };
+  }, [tickets]);
+
+  async function book(event: CampusEvent, tierId: string) {
     setPageError("");
     setNotice(null);
+
+    const isTeamEvent = event.team_mode === "team";
+    const trimmedTeam = (teamNames[event.id] ?? "").trim();
+    if (isTeamEvent && (trimmedTeam.length < 2 || trimmedTeam.length > 100)) {
+      setPageError(
+        `Enter your team name (2–100 characters) before booking "${event.title}".`
+      );
+      return;
+    }
+
+    setBookingId(event.id);
     try {
       const data = await api<BookResponse>("/tickets/book.php", {
         method: "POST",
         body: JSON.stringify({
-          event_id: eventId,
+          event_id: event.id,
           ...(tierId !== "" ? { tier_id: tierId } : {}),
+          ...(isTeamEvent ? { team_name: trimmedTeam } : {}),
         }),
       });
-      setTickets((current) => [data.ticket, ...current]);
+
+      setTickets((current) => {
+        const exists = current.some((t) => t.ticket_code === data.ticket.ticket_code);
+        if (exists) {
+          return current.map((t) =>
+            t.ticket_code === data.ticket.ticket_code ? data.ticket : t
+          );
+        }
+        return [data.ticket, ...current];
+      });
+
+      setActivePass((current) =>
+        current && current.ticket_code === data.ticket.ticket_code ? data.ticket : current
+      );
+
+      if (isTeamEvent) {
+        setTeamNames((prev) => ({ ...prev, [event.id]: "" }));
+      }
+
+      const leadText = data.pass_merged
+        ? `Added "${event.title}" to your existing Master Fest QR (${data.ticket.ticket_code})!`
+        : data.auto_gate_added
+          ? `Registered for "${event.title}" + complimentary Main Gate Pass on one Master Fest QR!`
+          : `Seat booked for "${event.title}"!`;
 
       if (data.email_sent) {
         setNotice({
           kind: "ok",
-          text: `Seat booked! Signed QR stub emailed to ${user?.email ?? "your inbox"}.`,
+          text: `${leadText} Signed QR stub emailed to ${user?.email ?? "your inbox"}.`,
         });
       } else {
         setNotice({
           kind: "warn",
           text: data.email_error
-            ? `Seat booked in wallet (${data.email_error}).`
-            : "Seat booked and added to your wallet.",
+            ? `${leadText} (${data.email_error})`
+            : leadText,
         });
       }
 
-      if (data.tier) {
-        const updatedTier = data.tier;
-        setEvents((current) =>
-          current.map((ev) => {
-            if (ev.id !== eventId) return ev;
-            const nextTiers = (ev.tiers ?? []).map((t) =>
-              t.id === updatedTier.id
-                ? { ...t, sold: updatedTier.sold, remaining: updatedTier.remaining }
-                : t
-            );
-            const totalCap = nextTiers.reduce((sum, t) => sum + t.capacity, 0);
-            const totalSold = nextTiers.reduce((sum, t) => sum + t.sold, 0);
-            return {
-              ...ev,
-              tiers: nextTiers,
-              capacity: totalCap || ev.capacity,
-              sold_count: totalSold,
-              remaining_seats: Math.max(0, totalCap - totalSold),
-            };
-          })
-        );
-      }
+      setEvents((current) => {
+        let next = current;
+        if (data.tier) {
+          next = applyTierSnapshot(next, event.id, data.tier);
+        }
+        if (data.gate_tier) {
+          next = applyTierSnapshot(next, data.gate_tier.event_id, data.gate_tier);
+        }
+        return next;
+      });
     } catch (err) {
       setPageError(failureMessage(err));
       if (err instanceof ApiError && err.status === 409) {
@@ -347,10 +494,242 @@ export default function WalletPage() {
     }
   }
 
-  const heldCounts = tickets.reduce((acc, t) => {
-    acc[t.event_id] = (acc[t.event_id] || 0) + 1;
-    return acc;
-  }, {} as Record<string, number>);
+  function renderBookingCard(event: CampusEvent, nested = false) {
+    const kind: EventKind = event.event_kind ?? "standalone";
+    const isFestFlow = kind === "fest" || kind === "sub_event";
+    const isTeamEvent = event.team_mode === "team";
+    const alreadyOnMaster = isFestFlow && entitledEventIds.has(event.id);
+    const parentFestId = kind === "fest" ? event.id : event.parent_event_id ?? "";
+    const existingMaster = parentFestId ? masterPassByFestId[parentFestId] ?? null : null;
+
+    const heldCount = standaloneHeldCounts[event.id] || 0;
+    const maxLimit = event.max_tickets_per_user ?? 5;
+    const limitReached = !isFestFlow && heldCount >= maxLimit;
+
+    const spine = getDateSpine(event.event_date);
+    const tiers = event.tiers ?? [];
+    const activeTierId = selectedTiers[event.id] || defaultTierId(event);
+    const activeTier = tiers.find((t) => t.id === activeTierId) ?? tiers[0] ?? null;
+    const tierSoldOut = activeTier !== null && activeTier.remaining <= 0;
+    const allSoldOut = tiers.length > 0 && tiers.every((t) => t.remaining <= 0);
+    const disabled =
+      alreadyOnMaster || limitReached || tierSoldOut || allSoldOut || bookingId === event.id;
+
+    let buttonLabel = "Book Seat";
+    if (alreadyOnMaster) {
+      buttonLabel = "On Master QR";
+    } else if (allSoldOut || tierSoldOut) {
+      buttonLabel = "Sold Out";
+    } else if (limitReached) {
+      buttonLabel = "Limit Reached";
+    } else if (bookingId === event.id) {
+      buttonLabel = "Booking…";
+    } else if (kind === "fest") {
+      buttonLabel = "Get Gate Pass";
+    } else if (kind === "sub_event" && existingMaster) {
+      buttonLabel = "Add to Master QR";
+    } else if (kind === "sub_event") {
+      buttonLabel = "Register + Gate Pass";
+    }
+
+    return (
+      <article
+        className={`flex flex-col border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] sm:flex-row ${
+          nested ? "bg-surface" : ""
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between px-5 py-3 sm:w-28 sm:flex-col sm:justify-center sm:py-6 shrink-0 ${ kind === "fest" ? "bg-fg text-bg" : "bg-fg text-bg" }`} > <span className="font-mono text-[11px] uppercase tracking-[0.2em] opacity-75"> {spine.month} </span> <span className="font-display text-3xl font-bold leading-none tracking-tight sm:my-1 sm:text-4xl"> {spine.day} </span> <span className="font-mono text-[11px] text-accent">{spine.time}</span> </div>  <div className="flex flex-1 flex-col justify-between gap-4 p-5 sm:p-6"> <div> <div className="flex flex-wrap items-center justify-between gap-2"> <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted"> Hosted by {event.organizer_name} {event.committee_name ? ` · ${event.committee_name}` : ""}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {kind === "fest" ? (
+                  <span className="inline-flex items-center gap-1 border border-fg bg-fg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-bg">
+                    <Layers className="h-3 w-3 text-accent" strokeWidth={2} />
+                    Umbrella Fest · Main Gate
+                  </span>
+                ) : null}
+                {kind === "sub_event" ? (
+                  <span className="inline-flex items-center gap-1 border border-fg bg-bg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-fg">
+                    <Layers className="h-3 w-3 text-accent" strokeWidth={2} />
+                    Sub-Event
+                  </span>
+                ) : null}
+                {isTeamEvent ? (
+                  <span className="inline-flex items-center gap-1 border border-stamp px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-stamp">
+                    <Users className="h-3 w-3" strokeWidth={2} />
+                    Team · {formatTeamRange(event.team_min_size, event.team_max_size)}
+                  </span>
+                ) : null}
+                {alreadyOnMaster ? (
+                  <span className="inline-flex items-center gap-1 border border-stamp bg-stamp/10 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-stamp">
+                    <CheckCircle2 className="h-3 w-3" strokeWidth={2} />
+                    Unlocked
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            <h3 className="mt-1.5 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
+              {event.title}
+            </h3>
+
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                {event.venue}
+              </span>
+              <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                {formatWhen(event.event_date)}
+              </span>
+              {event.venue_url ? (
+                <a
+                  href={event.venue_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-accent underline underline-offset-4"
+                >
+                  Venue Map
+                  <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                </a>
+              ) : null}
+            </div>
+
+            {event.description ? (
+              <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
+                {event.description}
+              </p>
+            ) : null}
+
+            {kind === "sub_event" && !alreadyOnMaster ? (
+              <p className="mt-2.5 font-mono text-[11px] text-muted">
+                {existingMaster
+                  ? `Merges into your existing Master QR (${existingMaster.ticket_code}) — no duplicate QR created.`
+                  : "Automatically unlocks a free Main Gate Pass on your unified Master Fest QR."}
+              </p>
+            ) : null}
+          </div>
+
+          {tiers.length > 0 ? (
+            <div className="space-y-2 border-t border-dashed border-line pt-3.5">
+              <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
+                Select Ticket Tier
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {tiers.map((tier) => {
+                  const selected = activeTier?.id === tier.id;
+                  const soldOut = tier.remaining <= 0;
+                  return (
+                    <button
+                      key={tier.id}
+                      type="button"
+                      disabled={alreadyOnMaster}
+                      onClick={() =>
+                        setSelectedTiers((prev) => ({
+                          ...prev,
+                          [event.id]: tier.id,
+                        }))
+                      }
+                      className={`flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-left transition-colors ${ selected ? "border-fg bg-fg text-bg" : "border-line bg-bg text-fg hover:border-fg" } ${soldOut || alreadyOnMaster ? "opacity-60" : ""}`}
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-mono text-xs font-bold">{tier.name}</p>
+                        <p
+                          className={`font-mono text-[10px] tabular-nums ${
+                            selected ? "text-bg/75" : "text-muted"
+                          }`}
+                        >
+                          {soldOut
+                            ? "SOLD OUT"
+                            : `${tier.remaining} /${tier.capacity} seats left`}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 font-mono text-xs font-bold tabular-nums ${
+                          selected ? "text-accent" : "text-fg"
+                        }`}
+                      >
+                        {formatTierPrice(tier.price)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Team Name Input (Only for team events the student hasn't unlocked yet) */}
+          {isTeamEvent && !alreadyOnMaster ? (
+            <div className="border-t border-dashed border-line pt-3.5">
+              <label
+                htmlFor={`team-name-${event.id}`} className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-fg" > <Users className="h-3.5 w-3.5 text-stamp" strokeWidth={1.75} /> Your Team Name (Required · {formatTeamRange(event.team_min_size, event.team_max_size)}) </label> <input id={`team-name-${event.id}`}
+                type="text"
+                maxLength={100}
+                value={teamNames[event.id] ?? ""}
+                onChange={(e) =>
+                  setTeamNames((prev) => ({ ...prev, [event.id]: e.target.value }))
+                }
+                placeholder="Enter exact shared team name (e.g. Striker FC)"
+                className="mt-1.5 h-10 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
+              />
+            </div>
+          ) : null}
+        </div>
+
+        <div className="relative flex items-center justify-between gap-4 border-t border-dashed border-line p-5 sm:w-56 sm:flex-col sm:justify-center sm:border-t-0 sm:border-l sm:p-6 shrink-0">
+          <span
+            aria-hidden="true"
+            className="hidden sm:block absolute -top-[1px] -left-2.5 h-2.5 w-5 rounded-b-full border-x border-b border-fg bg-bg"
+          />
+          <span
+            aria-hidden="true"
+            className="hidden sm:block absolute -bottom-[1px] -left-2.5 h-2.5 w-5 rounded-t-full border-x border-t border-fg bg-bg"
+          />
+
+          <div className="space-y-1 text-left sm:text-center">
+            {activeTier ? (
+              <>
+                <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                  {activeTier.name}
+                </p>
+                <p className="font-mono text-xl font-bold tabular-nums text-fg">
+                  {formatTierPrice(activeTier.price)}
+                </p>
+              </>
+            ) : null}
+            <p className="font-mono text-[11px] font-semibold tabular-nums text-muted">
+              {isFestFlow
+                ? alreadyOnMaster
+                  ? "1 / 1 registered"
+                  : "1 spot / student"
+                : `Quota: ${heldCount} /${maxLimit} held`}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => void book(event, activeTier?.id ?? "")}
+            className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-card border border-fg px-4 font-mono text-xs font-bold uppercase tracking-wider transition-transform sm:w-full ${
+              alreadyOnMaster
+                ? "border-stamp bg-stamp/10 text-stamp cursor-default"
+                : limitReached || tierSoldOut || allSoldOut
+                  ? "bg-bg text-muted opacity-60 cursor-not-allowed"
+                  : "bg-accent text-accent-fg shadow-[3px_3px_0px_var(--fg)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+            }`}
+          >
+            {alreadyOnMaster ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+            ) : (
+              <Ticket className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            )}
+            <span className="truncate">{buttonLabel}</span>
+          </button>
+        </div>
+      </article>
+    );
+  }
 
   const validCount = tickets.filter((t) => !t.is_scanned).length;
   const scannedCount = tickets.length - validCount;
@@ -368,7 +747,7 @@ export default function WalletPage() {
             Checking this browser…
           </h1>
           <p className="mt-3 font-mono text-xs uppercase tracking-wider text-muted">
-            Syncing session &amp; active campus passes
+            Syncing session, Master Fest QRs &amp; campus passes
           </p>
         </div>
       ) : null}
@@ -436,15 +815,15 @@ export default function WalletPage() {
                 Your tickets.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Reserve a seat tier for campus events and present your cryptographically signed QR
-                stub at the gate.
+                Book standalone events or combine multiple Umbrella Fest competitions onto a single
+                cryptographically signed Master QR pass.
               </p>
             </div>
 
             <div className="grid grid-cols-3 divide-x divide-line border border-line bg-surface rounded-card">
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Valid Passes
+                  Active Passes
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {validCount}
@@ -452,7 +831,7 @@ export default function WalletPage() {
               </div>
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Checked In
+                  Completed
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {scannedCount}
@@ -472,13 +851,7 @@ export default function WalletPage() {
           {notice !== null ? (
             <div
               role="status"
-              className={`flex items-center justify-between gap-3 border bg-surface px-4 py-3 rounded-card text-sm text-fg ${
-                notice.kind === "ok" ? "border-stamp" : "border-fg"
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <CheckCircle2
-                  className={`h-4 w-4 shrink-0 ${
+              className={`flex items-center justify-between gap-3 border bg-surface px-4 py-3 rounded-card text-sm text-fg ${ notice.kind === "ok" ? "border-stamp" : "border-fg" }`} > <div className="flex items-center gap-2.5"> <CheckCircle2 className={`h-4 w-4 shrink-0 ${
                     notice.kind === "ok" ? "text-stamp" : "text-fg"
                   }`}
                   strokeWidth={1.75}
@@ -506,6 +879,7 @@ export default function WalletPage() {
             </div>
           ) : null}
 
+          {/* IN YOUR POCKET: Master Fest QRs & Standalone Passes */}
           <div>
             <div className="flex items-baseline justify-between border-b border-line pb-3">
               <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
@@ -526,46 +900,30 @@ export default function WalletPage() {
                 {tickets.map((ticket) => {
                   const isEmailing = emailingCode === ticket.ticket_code;
                   const isDownloading = downloadingCode === ticket.ticket_code;
+                  const entitlements = ticket.entitlements ?? [];
+                  const isMaster = Boolean(ticket.is_master_pass) || entitlements.length > 0;
+                  const usedEntitlements = entitlements.filter((e) => e.is_scanned).length;
+
                   return (
                     <li
                       key={ticket.ticket_code}
-                      className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${
-                        ticket.is_scanned ? "opacity-80" : ""
-                      }`}
-                    >
-                      <div className="p-6">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
-                            {ticket.tier_name ?? "General Admission"} ·{" "}
-                            {formatTierPrice(ticket.tier_price ?? "0")}
-                          </span>
-                          {ticket.is_scanned ? (
-                            <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent">
-                              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
-                              Checked In
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp">
-                              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                              Confirmed
-                            </span>
-                          )}
-                        </div>
-
-                        <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
-                          {ticket.title}
-                        </h3>
-
-                        <div className="mt-3 space-y-1.5 text-xs text-muted">
-                          <p className="flex items-center gap-2">
-                            <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
-                            <span>{ticket.venue}</span>
-                          </p>
-                          <p className="flex items-center gap-2 font-mono tabular-nums">
-                            <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
-                            <span>{formatWhen(ticket.event_date)}</span>
-                          </p>
-                        </div>
+                      className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${ ticket.is_scanned ? "opacity-80" : "" }`} > <div className="p-6"> <div className="flex flex-wrap items-center justify-between gap-2"> {isMaster ? ( <span className="inline-flex items-center gap-1.5 border border-fg bg-fg px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-bg"> <Layers className="h-3 w-3 text-accent" strokeWidth={2} /> Master Fest QR · {entitlements.length} Unlocked </span> ) : ( <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"> {ticket.tier_name ?? "General Admission"} ·{" "} {formatTierPrice(ticket.tier_price ?? "0")} </span> )}  {ticket.is_scanned ? ( <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent"> <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} /> {isMaster ? "All Checked In" : "Checked In"} </span> ) : ( <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp"> <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} /> {isMaster && usedEntitlements > 0 ? `${usedEntitlements}/${entitlements.length} Used` : "Confirmed"} </span> )} </div>  <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg"> {ticket.title} </h3>  {ticket.team_name && !isMaster ? ( <p className="mt-2 inline-flex items-center gap-1.5 border border-fg bg-bg px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-fg"> <Users className="h-3 w-3 text-accent" strokeWidth={2} /> Team: {ticket.team_name} </p> ) : null}  <div className="mt-3 space-y-1.5 text-xs text-muted"> <p className="flex items-center gap-2"> <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} /> <span>{ticket.venue}</span> </p> <p className="flex items-center gap-2 font-mono tabular-nums"> <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} /> <span>{formatWhen(ticket.event_date)}</span> </p> </div>  {/* Master Fest Pass: Per-Sub-Event Entitlements Checklist */} {isMaster && entitlements.length > 0 ? ( <div className="mt-4 border-t border-dashed border-line pt-3.5"> <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"> Unlocked Checkpoints on This QR </p> <ul className="mt-2 space-y-2"> {entitlements.map((ent) => ( <li key={ent.id} className="flex items-center justify-between gap-2 rounded-card border border-line bg-bg px-3 py-2 text-xs" > <div className="min-w-0"> <p className="truncate font-semibold text-fg"> {ent.event_kind === "fest" ? "Main Gate Pass" : ent.title} </p> <p className="truncate font-mono text-[10px] text-muted"> {ent.tier_name} {ent.team_name ? ` · Team: ${ent.team_name}` : ""}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                      ent.is_scanned
+                                        ? "border-accent text-accent"
+                                        : "border-stamp text-stamp"
+                                    }`}
+                                  >
+                                    {ent.is_scanned ? "Used" : "Ready"}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
                       </div>
 
                       <div className="relative flex items-center">
@@ -613,8 +971,12 @@ export default function WalletPage() {
                           </p>
                           <p className="mt-2 text-xs text-muted">
                             {ticket.is_scanned
-                              ? "This pass has already been redeemed at the door."
-                              : "QR payload is cryptographically signed for gate entry."}
+                              ? isMaster
+                                ? "All unlocked checkpoints on this Master Pass have been checked in."
+                                : "This pass has already been redeemed at the door."
+                              : isMaster
+                                ? "Scan this single QR at the Main Gate and every registered sub-event."
+                                : "QR payload is cryptographically signed for gate entry."}
                           </p>
 
                           <div className="mt-4 flex flex-wrap items-center justify-center gap-2 sm:justify-start">
@@ -656,7 +1018,8 @@ export default function WalletPage() {
             )}
           </div>
 
-          <div>
+          {/* ON CAMPUS: Grouped Umbrella Fests + Standalone Events */}
+          <div className="space-y-8">
             <div className="flex items-baseline justify-between border-b border-line pb-3">
               <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
                 On campus
@@ -667,185 +1030,58 @@ export default function WalletPage() {
             </div>
 
             {events.length === 0 ? (
-              <div className="mt-6 border border-dashed border-line bg-surface p-8 rounded-card text-sm text-muted">
+              <div className="border border-dashed border-line bg-surface p-8 rounded-card text-sm text-muted">
                 No events posted yet.
               </div>
             ) : (
-              <ul className="mt-6 grid gap-5">
-                {events.map((event) => {
-                  const heldCount = heldCounts[event.id] || 0;
-                  const maxLimit = event.max_tickets_per_user ?? 5;
-                  const limitReached = heldCount >= maxLimit;
-                  const spine = getDateSpine(event.event_date);
-                  const tiers = event.tiers ?? [];
-                  const activeTierId = selectedTiers[event.id] || defaultTierId(event);
-                  const activeTier = tiers.find((t) => t.id === activeTierId) ?? tiers[0] ?? null;
-                  const tierSoldOut = activeTier !== null && activeTier.remaining <= 0;
-                  const allSoldOut =
-                    tiers.length > 0 && tiers.every((t) => t.remaining <= 0);
+              <div className="space-y-10">
+                {festGroups.length > 0 ? (
+                  <div className="space-y-8">
+                    {festGroups.map(({ fest, subEvents }) => (
+                      <div key={fest.id} className="space-y-4">
+                        {renderBookingCard(fest)}
 
-                  return (
-                    <li
-                      key={event.id}
-                      className="flex flex-col border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] sm:flex-row"
-                    >
-                      <div className="flex items-center justify-between bg-fg px-5 py-3 text-bg sm:w-28 sm:flex-col sm:justify-center sm:py-6 shrink-0">
-                        <span className="font-mono text-[11px] uppercase tracking-[0.2em] opacity-75">
-                          {spine.month}
-                        </span>
-                        <span className="font-display text-3xl font-bold leading-none tracking-tight sm:my-1 sm:text-4xl">
-                          {spine.day}
-                        </span>
-                        <span className="font-mono text-[11px] text-accent">{spine.time}</span>
-                      </div>
-
-                      <div className="flex flex-1 flex-col justify-between gap-4 p-5 sm:p-6">
-                        <div>
-                          <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">
-                            Hosted by {event.organizer_name}
-                          </p>
-                          <h3 className="mt-1.5 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
-                            {event.title}
-                          </h3>
-
-                          <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted">
-                            <span className="inline-flex items-center gap-1.5">
-                              <MapPin className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
-                              {event.venue}
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                              <Clock className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
-                              {formatWhen(event.event_date)}
-                            </span>
-                            {event.venue_url ? (
-                              <a
-                                href={event.venue_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-accent underline underline-offset-4"
-                              >
-                                Venue Map
-                                <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={1.75} />
-                              </a>
-                            ) : null}
-                          </div>
-
-                          {event.description ? (
-                            <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
-                              {event.description}
+                        {subEvents.length > 0 ? (
+                          <div className="ml-3 space-y-4 border-l-2 border-dashed border-fg pl-4 sm:ml-6 sm:pl-6">
+                            <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                              {fest.title} Competitions &amp; Sub-Events ({subEvents.length}) ·
+                              Combine onto 1 Master QR
                             </p>
-                          ) : null}
-                        </div>
-
-                        {tiers.length > 0 ? (
-                          <div className="space-y-2 border-t border-dashed border-line pt-3.5">
-                            <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
-                              Select Ticket Tier
-                            </p>
-                            <div className="grid gap-2 sm:grid-cols-2">
-                              {tiers.map((tier) => {
-                                const selected = activeTier?.id === tier.id;
-                                const soldOut = tier.remaining <= 0;
-                                return (
-                                  <button
-                                    key={tier.id}
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedTiers((prev) => ({
-                                        ...prev,
-                                        [event.id]: tier.id,
-                                      }))
-                                    }
-                                    className={`flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-left transition-colors ${
-                                      selected
-                                        ? "border-fg bg-fg text-bg"
-                                        : "border-line bg-bg text-fg hover:border-fg"
-                                    } ${soldOut ? "opacity-60" : ""}`}
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="truncate font-mono text-xs font-bold">
-                                        {tier.name}
-                                      </p>
-                                      <p
-                                        className={`font-mono text-[10px] tabular-nums ${
-                                          selected ? "text-bg/75" : "text-muted"
-                                        }`}
-                                      >
-                                        {soldOut
-                                          ? "SOLD OUT"
-                                          : `${tier.remaining} / ${tier.capacity} seats left`}
-                                      </p>
-                                    </div>
-                                    <span
-                                      className={`shrink-0 font-mono text-xs font-bold tabular-nums ${
-                                        selected ? "text-accent" : "text-fg"
-                                      }`}
-                                    >
-                                      {formatTierPrice(tier.price)}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
+                            <ul className="grid gap-4">
+                              {subEvents.map((sub) => (
+                                <li key={sub.id}>{renderBookingCard(sub, true)}</li>
+                              ))}
+                            </ul>
                           </div>
                         ) : null}
                       </div>
+                    ))}
+                  </div>
+                ) : null}
 
-                      <div className="relative flex items-center justify-between gap-4 border-t border-dashed border-line p-5 sm:w-52 sm:flex-col sm:justify-center sm:border-t-0 sm:border-l sm:p-6 shrink-0">
-                        <span
-                          aria-hidden="true"
-                          className="hidden sm:block absolute -top-[1px] -left-2.5 h-2.5 w-5 rounded-b-full border-x border-b border-fg bg-bg"
-                        />
-                        <span
-                          aria-hidden="true"
-                          className="hidden sm:block absolute -bottom-[1px] -left-2.5 h-2.5 w-5 rounded-t-full border-x border-t border-fg bg-bg"
-                        />
+                {standaloneEvents.length > 0 ? (
+                  <div className="space-y-4">
+                    {festGroups.length > 0 ? (
+                      <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
+                        Standalone Campus Events ({standaloneEvents.length})
+                      </p>
+                    ) : null}
+                    <ul className="grid gap-5">
+                      {standaloneEvents.map((ev) => (
+                        <li key={ev.id}>{renderBookingCard(ev)}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
 
-                        <div className="space-y-1 text-left sm:text-center">
-                          {activeTier ? (
-                            <>
-                              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-                                {activeTier.name}
-                              </p>
-                              <p className="font-mono text-xl font-bold tabular-nums text-fg">
-                                {formatTierPrice(activeTier.price)}
-                              </p>
-                            </>
-                          ) : null}
-                          <p className="font-mono text-[11px] font-semibold tabular-nums text-muted">
-                            Quota: {heldCount} / {maxLimit} held
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={
-                            limitReached ||
-                            tierSoldOut ||
-                            allSoldOut ||
-                            bookingId === event.id
-                          }
-                          onClick={() => book(event.id, activeTier?.id ?? "")}
-                          className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-card border border-fg px-5 font-mono text-xs font-bold uppercase tracking-wider transition-transform sm:w-full ${
-                            limitReached || tierSoldOut || allSoldOut
-                              ? "bg-bg text-muted opacity-60 cursor-not-allowed"
-                              : "bg-accent text-accent-fg shadow-[3px_3px_0px_var(--fg)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
-                          }`}
-                        >
-                          <Ticket className="h-3.5 w-3.5" strokeWidth={1.75} />
-                          {allSoldOut || tierSoldOut
-                            ? "Sold Out"
-                            : limitReached
-                              ? "Limit Reached"
-                              : bookingId === event.id
-                                ? "Booking…"
-                                : "Book Seat"}
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                {orphanSubEvents.length > 0 ? (
+                  <ul className="grid gap-5">
+                    {orphanSubEvents.map((ev) => (
+                      <li key={ev.id}>{renderBookingCard(ev)}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
             )}
           </div>
         </div>
@@ -862,7 +1098,7 @@ export default function WalletPage() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="relative w-full max-w-sm border-2 border-fg bg-surface p-6 rounded-card shadow-[6px_6px_0px_var(--fg)]"
+            className="relative max-h-[92vh] w-full max-w-sm overflow-y-auto border-2 border-fg bg-surface p-6 rounded-card shadow-[6px_6px_0px_var(--fg)]"
           >
             <button
               type="button"
@@ -874,8 +1110,11 @@ export default function WalletPage() {
             </button>
 
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-              {activePass.tier_name ?? "General Admission"} ·{" "}
-              {formatTierPrice(activePass.tier_price ?? "0")}
+              {activePass.is_master_pass
+                ? `Master Fest Pass · ${(activePass.entitlements ?? []).length} Unlocked`
+                : `${activePass.tier_name ?? "General Admission"} · ${formatTierPrice(
+                    activePass.tier_price ?? "0"
+                  )}`}
             </p>
             <h3 className="mt-1.5 pr-8 font-display text-2xl font-bold leading-tight text-fg">
               {activePass.title}
@@ -904,11 +1143,34 @@ export default function WalletPage() {
               </p>
             </div>
 
+            {activePass.entitlements && activePass.entitlements.length > 0 ? (
+              <div className="mt-4 space-y-1.5">
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                  Included Checkpoints
+                </p>
+                <ul className="flex flex-wrap gap-1.5">
+                  {activePass.entitlements.map((ent) => (
+                    <li
+                      key={ent.id}
+                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                        ent.is_scanned
+                          ? "border-accent text-accent"
+                          : "border-stamp text-stamp"
+                      }`}
+                    >
+                      {ent.is_scanned ? "✓" : "○"}{" "}
+                      {ent.event_kind === "fest" ? "Main Gate" : ent.title}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
             <div className="mt-4 flex items-center justify-between gap-2 border-t border-dashed border-line pt-4">
               {activePass.is_scanned ? (
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-accent">
                   <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
-                  Already Scanned
+                  {activePass.is_master_pass ? "All Checked In" : "Already Scanned"}
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-stamp">
