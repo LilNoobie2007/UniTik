@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:all": "node scripts/banner.mjs && concurrently --pad-prefix -p \"[{time}] {name} |\" -t \"hh:mm:ss a\" -n \"WEB,ENGINE\" -c \"cyan.bold,yellow.bold\" \"next dev\" \"python -u ../microservices/engine/app.py\"",
     "build": "next build",
     "lint": "next lint",
     "dev:backend": "php -S localhost:8080 -t ../backend",
@@ -25,7 +26,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "concurrently": "^10.0.5",
+    "concurrently": "^10.1.0",
     "eslint": "^9",
     "eslint-config-next": "16.3.0",
     "tailwindcss": "^4",
