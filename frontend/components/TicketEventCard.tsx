@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ArrowUpRight, MapPin, Ticket } from "lucide-react";
+import { ArrowUpRight, Layers, MapPin, Ticket, Users } from "lucide-react";
 
 export type TicketTier = {
   id: string;
@@ -13,6 +13,9 @@ export type TicketTier = {
   sort_order: number;
 };
 
+export type EventKind = "standalone" | "fest" | "sub_event";
+export type TeamMode = "solo" | "team";
+
 export type TicketEventCardEvent = {
   id: string;
   title: string;
@@ -23,6 +26,12 @@ export type TicketEventCardEvent = {
   image_url?: string | null;
   committee_id?: string | null;
   committee_name?: string | null;
+  event_kind?: EventKind;
+  parent_event_id?: string | null;
+  parent_event_title?: string | null;
+  team_mode?: TeamMode;
+  team_min_size?: number;
+  team_max_size?: number;
   organizer_name: string;
   capacity?: number;
   sold_count?: number;
@@ -35,6 +44,12 @@ export function formatTierPrice(price: string): string {
   const num = Number.parseFloat(price);
   if (Number.isNaN(num) || num <= 0) return "Free";
   return Number.isInteger(num) ? `₹${num}` : `₹${num.toFixed(2)}`;
+}
+
+export function formatTeamRange(minSize?: number, maxSize?: number): string {
+  const min = minSize && minSize > 0 ? minSize : 2;
+  const max = maxSize && maxSize >= min ? maxSize : min;
+  return min === max ? `${min} players` : `${min}–${max} players`;
 }
 
 function splitWhen(value: string) {
@@ -71,6 +86,8 @@ export function TicketEventCard({
     event.remaining_seats !== undefined ? event.remaining_seats : Math.max(0, capacity - sold);
   const perStudent = event.max_tickets_per_user ?? 5;
   const isSoldOut = capacity > 0 && remaining === 0;
+  const kind: EventKind = event.event_kind ?? "standalone";
+  const isTeam = event.team_mode === "team";
 
   return (
     <article className="flex flex-col rounded-card border border-fg bg-surface shadow-[4px_4px_0px_var(--fg)] sm:flex-row">
@@ -93,11 +110,31 @@ export function TicketEventCard({
               Posted by {event.organizer_name}
               {event.committee_name ? ` · ${event.committee_name}` : ""}
             </p>
-            {isSoldOut ? (
-              <span className="border border-accent px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-accent">
-                Sold Out
-              </span>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {kind === "fest" ? (
+                <span className="inline-flex items-center gap-1 border border-fg bg-fg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-bg">
+                  <Layers aria-hidden="true" className="h-3 w-3 text-accent" strokeWidth={2} />
+                  Umbrella Fest
+                </span>
+              ) : null}
+              {kind === "sub_event" ? (
+                <span className="inline-flex items-center gap-1 border border-fg bg-bg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-fg">
+                  <Layers aria-hidden="true" className="h-3 w-3 text-accent" strokeWidth={2} />
+                  {event.parent_event_title ? `Sub-Event · ${event.parent_event_title}` : "Sub-Event"}
+                </span>
+              ) : null}
+              {isTeam ? (
+                <span className="inline-flex items-center gap-1 border border-stamp px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-stamp">
+                  <Users aria-hidden="true" className="h-3 w-3" strokeWidth={2} />
+                  Team · {formatTeamRange(event.team_min_size, event.team_max_size)}
+                </span>
+              ) : null}
+              {isSoldOut ? (
+                <span className="border border-accent px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-accent">
+                  Sold Out
+                </span>
+              ) : null}
+            </div>
           </div>
 
           <h2 className="font-display text-2xl font-bold leading-snug tracking-tight text-fg">
@@ -174,8 +211,8 @@ export function TicketEventCard({
           </p>
         </div>
 
-        <p className="font-mono text-[11px] font-semibold tabular-nums text-fg">
-          Max {perStudent} / student
+        <p className="font-mono text-[11px] font-semibold tabular-nums text-fg sm:text-center">
+          {kind === "standalone" ? `Max ${perStudent} / student` : "1 / student · Master QR"}
         </p>
       </div>
     </article>
