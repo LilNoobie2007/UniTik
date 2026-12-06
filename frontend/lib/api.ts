@@ -9,6 +9,14 @@ export const API_BASE = "http://localhost/UniTik/backend";
 
 export type Role = "student" | "organizer" | "admin";
 
+export type CommitteeMembershipSummary = {
+  id: string;
+  name: string;
+  academic_year: string;
+  rank: string;
+  display_role: string;
+};
+
 export type User = {
   id: string;
   full_name: string;
@@ -17,6 +25,8 @@ export type User = {
   roll_number?: string | null;
   is_verified?: boolean;
   last_password_change_at?: string | null;
+  can_scan?: boolean;
+  committees?: CommitteeMembershipSummary[];
   created_at: string;
 };
 

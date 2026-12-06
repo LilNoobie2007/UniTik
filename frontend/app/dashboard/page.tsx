@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
+  Building2,
   Calendar,
   CheckCircle2,
   Hash,
@@ -347,7 +348,30 @@ export default function DashboardPage() {
                   <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
                 </Link>
 
-                {user.role === "organizer" || user.role === "admin" ? (
+                {user.role === "organizer" ||
+                  user.role === "admin" ||
+                  (user.committees?.length ?? 0) > 0 ? (
+                    <Link
+                      href="/committee"
+                      className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
+                    >
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
+                          Committee OS
+                          {user.committees && user.committees.length > 0
+                            ? ` · ${user.committees[0].display_role}`
+                            : ""}
+                        </p>
+                        <p className="mt-1 inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight">
+                          <Building2 className="h-5 w-5 text-accent" strokeWidth={1.75} />
+                          {user.role === "student" ? "Open committee desk" : "Manage committees"}
+                        </p>
+                      </div>
+                      <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                    </Link>
+                  ) : null}
+
+                {user.role === "organizer" || user.role === "admin" || user.can_scan ? (
                   <Link
                     href="/scan"
                     className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"

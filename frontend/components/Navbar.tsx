@@ -26,13 +26,20 @@ export function Navbar() {
 
   const deskHref = user?.role === "student" ? "/wallet" : "/events";
   const deskLabel = user?.role === "student" ? "Wallet" : "Events";
+  const hasCommittee =
+    user !== null &&
+    (user.role === "organizer" ||
+      user.role === "admin" ||
+      (user.committees?.length ?? 0) > 0);
+  const canScan =
+    user !== null &&
+    (user.role === "organizer" || user.role === "admin" || Boolean(user.can_scan));
 
   const links: { href: string; label: string }[] = [];
   if (user?.role === "student") links.push({ href: "/apply", label: "Apply" });
   if (user?.role === "admin") links.push({ href: "/admin", label: "Admin" });
-  if (user?.role === "organizer" || user?.role === "admin") {
-    links.push({ href: "/scan", label: "Scan" });
-  }
+  if (hasCommittee) links.push({ href: "/committee", label: "Committee" });
+  if (canScan) links.push({ href: "/scan", label: "Scan" });
   if (user !== null) links.push({ href: deskHref, label: deskLabel });
 
   return (
