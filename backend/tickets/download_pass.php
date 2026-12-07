@@ -53,7 +53,7 @@ function unitik_render_via_python_engine(array $payload): ?string
 }
 
 /**
- * PHP GD fallback stub compositor when the Python Engine worker is offline.
+ * Upgraded PHP GD fallback stub compositor when the Python Engine worker is offline.
  */
 function unitik_render_php_fallback(array $payload): ?string
 {
@@ -72,8 +72,8 @@ function unitik_render_php_fallback(array $payload): ?string
         return $qrPng;
     }
 
-    $w = 880;
-    $h = 340;
+    $w = 1040;
+    $h = 400;
     $canvas = imagecreatetruecolor($w, $h);
     if ($canvas === false) {
         imagedestroy($qrImg);
@@ -84,34 +84,99 @@ function unitik_render_php_fallback(array $payload): ?string
     $white = imagecolorallocate($canvas, 255, 255, 255);
     $ink = imagecolorallocate($canvas, 17, 17, 17);
     $muted = imagecolorallocate($canvas, 90, 87, 81);
+    $line = imagecolorallocate($canvas, 214, 209, 199);
     $accent = imagecolorallocate($canvas, 230, 59, 25);
+    $stamp = imagecolorallocate($canvas, 21, 128, 61);
 
     imagefill($canvas, 0, 0, $paper);
-    imagefilledrectangle($canvas, 8, 8, $w - 9, $h - 9, $white);
-    imagerectangle($canvas, 8, 8, $w - 9, $h - 9, $ink);
-    imagefilledrectangle($canvas, 8, 8, 118, $h - 9, $ink);
 
-    imagestring($canvas, 4, 28, 136, 'UNITIK', $white);
-    imagestring($canvas, 3, 28, 166, 'ADMIT 1', $accent);
+    // Offset ink drop shadow + main ticket card
+    imagefilledrectangle($canvas, 16, 16, $w - 8, $h - 8, $ink);
+    imagefilledrectangle($canvas, 10, 10, $w - 14, $h - 14, $white);
+    imagerectangle($canvas, 10, 10, $w - 14, $h - 14, $ink);
+    imagerectangle($canvas, 11, 11, $w - 15, $h - 15, $ink);
 
-    $title = substr((string) ($payload['title'] ?? 'Campus Event'), 0, 38);
-    $tier = substr(strtoupper((string) ($payload['tier_name'] ?? 'General Admission')), 0, 38);
-    $holder = 'Holder: ' . substr((string) ($payload['holder_name'] ?? 'Student'), 0, 34);
-    $venue = 'Venue: ' . substr((string) ($payload['venue'] ?? 'TBA'), 0, 35);
+    // Left ink date spine
+    imagefilledrectangle($canvas, 10, 10, 142, $h - 14, $ink);
+
+    $rawDate = (string) ($payload['event_date'] ?? '');
+    $ts = strtotime($rawDate);
+    $month = $ts !== false ? strtoupper(date('M', $ts)) : 'TBA';
+    $day = $ts !== false ? date('d', $ts) : '--';
+    $timeStr = $ts !== false ? date('g:i A', $ts) : 'GATE';
+    $whenStr = $ts !== false ? date('D, d M Y · g:i A', $ts) : 'Date to be announced';
+
+    imagestring($canvas, 4, 58, 92, $month, $paper);
+    imagestring($canvas, 5, 64, 152, $day, $white);
+    imagestring($canvas, 3, 44, 216, $timeStr, $accent);
+    imagestring($canvas, 2, 46, $h - 46, 'UNITIK', $muted);
+
+    // Perforated vertical divider + semicircular notches
+    $stubX = 724;
+    for ($y = 26; $y < $h - 26; $y += 14) {
+        imageline($canvas, $stubX, $y, $stubX, min($y + 7, $h - 26), $line);
+        imageline($canvas, $stubX + 1, $y, $stubX + 1, min($y + 7, $h - 26), $line);
+    }
+    imagefilledarc($canvas, $stubX, 10, 26, 26, 0, 180, $paper, IMG_ARC_PIE);
+    imagearc($canvas, $stubX, 10, 26, 26, 0, 180, $ink);
+    imagefilledarc($canvas, $stubX, $h - 14, 26, 26, 180, 360, $paper, IMG_ARC_PIE);
+    imagearc($canvas, $stubX, $h - 14, 26, 26, 180, 360, $ink);
+
+    // Header + status badge
+    $isMaster = !empty($payload['is_master_pass']);
+    $tierLabel = $isMaster
+        ? 'MASTER FEST PASS'
+        : strtoupper((string) ($payload['tier_name'] ?? 'General Admission'));
+    $header = 'UNITIK PASS  ·  ' . substr($tierLabel, 0, 32);
+    imagestring($canvas, 3, 170, 34, $header, $muted);
+
+    $isScanned = !empty($payload['is_scanned']);
+    $badgeText = $isScanned ? 'CHECKED IN' : 'CONFIRMED';
+    $badgeCol = $isScanned ? $accent : $stamp;
+    imagerectangle($canvas, $stubX - 118, 28, $stubX - 20, 54, $badgeCol);
+    imagestring($canvas, 3, $stubX - 104, 34, $badgeText, $badgeCol);
+
+    // Main body metadata
+    $title = substr((string) ($payload['title'] ?? 'Campus Event'), 0, 44);
+    $holder = substr((string) ($payload['holder_name'] ?? 'Verified Student'), 0, 40);
+    $venue = substr((string) ($payload['venue'] ?? 'TBA'), 0, 42);
     $code = (string) ($payload['ticket_code'] ?? '');
 
-    imagestring($canvas, 3, 144, 34, $tier, $muted);
-    imagestring($canvas, 5, 144, 68, $title, $ink);
-    imagestring($canvas, 4, 144, 124, $holder, $ink);
-    imagestring($canvas, 4, 144, 154, $venue, $ink);
-    imagestring($canvas, 3, 144, 268, 'HMAC-SHA256 SIGNED PASS', $muted);
+    imagestring($canvas, 5, 170, 82, $title, $ink);
+    imagestring($canvas, 3, 170, 138, 'HOLDER:  ' . $holder, $ink);
+    imagestring($canvas, 3, 170, 168, 'VENUE:   ' . $venue, $muted);
+    imagestring($canvas, 3, 170, 198, 'WHEN:    ' . $whenStr, $muted);
 
-    $qrSize = 210;
-    $qrX = $w - $qrSize - 36;
-    $qrY = 32;
-    imagerectangle($canvas, $qrX - 4, $qrY - 4, $qrX + $qrSize + 4, $qrY + $qrSize + 4, $ink);
+    if ($isMaster && !empty($payload['entitlements']) && is_array($payload['entitlements'])) {
+        $labels = [];
+        foreach ($payload['entitlements'] as $ent) {
+            if (!is_array($ent)) {
+                continue;
+            }
+            $labels[] = (($ent['event_kind'] ?? '') === 'fest')
+                ? 'Main Gate'
+                : (string) ($ent['title'] ?? 'Event');
+        }
+        $entLine = 'INCLUDES: ' . substr(implode(' · ', $labels), 0, 52);
+        imagestring($canvas, 3, 170, 236, $entLine, $stamp);
+    } elseif (!empty($payload['team_name'])) {
+        imagestring($canvas, 3, 170, 236, 'TEAM:    ' . substr((string) $payload['team_name'], 0, 40), $accent);
+    }
+
+    imageline($canvas, 170, 290, $stubX - 24, 290, $line);
+    imagestring($canvas, 3, 170, 310, 'CRYPTOGRAPHICALLY SIGNED  ·  HMAC-SHA256', $stamp);
+    imagestring($canvas, 2, 170, 336, 'Start Python Engine (:8001) for full high-DPI typography.', $muted);
+
+    // Right QR stub
+    $qrSize = 216;
+    $qrX = $stubX + (int) (($w - 14 - $stubX - $qrSize) / 2);
+    $qrY = 38;
+    imagerectangle($canvas, $qrX - 6, $qrY - 6, $qrX + $qrSize + 6, $qrY + $qrSize + 6, $ink);
     imagecopyresampled($canvas, $qrImg, $qrX, $qrY, 0, 0, $qrSize, $qrSize, imagesx($qrImg), imagesy($qrImg));
-    imagestring($canvas, 4, $qrX + 26, $qrY + $qrSize + 18, $code, $ink);
+
+    imagestring($canvas, 2, $qrX + 46, $qrY + $qrSize + 18, 'MANUAL PASS CODE', $muted);
+    imagestring($canvas, 4, $qrX + 26, $qrY + $qrSize + 40, $code, $ink);
+    imagestring($canvas, 3, $qrX + 68, $qrY + $qrSize + 72, $isMaster ? 'MASTER QR' : 'ADMIT ONE', $accent);
 
     ob_start();
     imagepng($canvas);
@@ -125,23 +190,26 @@ function unitik_render_php_fallback(array $payload): ?string
 
 try {
     $student = unitik_require_student();
+    $pdo = db();
 
-    $stmt = db()->prepare(
-        'SELECT t.event_id, t.ticket_hash AS ticket_code, t.scan_status AS is_scanned,
-                t.tier_id, t.issued_at,
+    $stmt = $pdo->prepare(
+        'SELECT t.id AS ticket_id, t.event_id, t.ticket_hash AS ticket_code, t.scan_status AS is_scanned,
+                t.tier_id, t.team_name, t.issued_at,
                 tt.name AS tier_name, tt.price AS tier_price,
-                e.title, e.description, e.event_date, v.venue_name AS venue
+                e.title, e.description, e.event_date, e.event_kind,
+                v.venue_name AS venue
          FROM tickets t
          JOIN events e ON e.id = t.event_id
          LEFT JOIN venues v ON v.id = e.venue_id
          LEFT JOIN ticket_tiers tt ON tt.id = t.tier_id
          WHERE t.ticket_hash = :ticket_code
-           AND (t.student_id = :student_id OR t.user_id = :student_id)
+           AND (t.student_id = :sid_1 OR t.user_id = :sid_2)
          LIMIT 1'
     );
     $stmt->execute([
         'ticket_code' => $ticketCode,
-        'student_id' => $student['id'],
+        'sid_1' => $student['id'],
+        'sid_2' => $student['id'],
     ]);
     $row = $stmt->fetch();
 
@@ -149,9 +217,12 @@ try {
         unitik_json(404, ['ok' => false, 'error' => 'Ticket not found in your wallet.']);
     }
 
-    $payload = unitik_ticket_payload($row);
+    $ticketId = (string) $row['ticket_id'];
+    $entitlementsMap = unitik_fetch_entitlements_for_tickets($pdo, [$ticketId]);
+    $payload = unitik_ticket_payload($row, $entitlementsMap[$ticketId] ?? []);
     $payload['holder_name'] = $student['full_name'];
     $payload['holder_email'] = $student['email'];
+    $payload['holder_roll_number'] = $student['roll_number'] ?? null;
 
     $renderer = 'python-engine';
     $pngBytes = unitik_render_via_python_engine($payload);

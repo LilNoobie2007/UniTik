@@ -1,15 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   ArrowUpRight,
   Camera,
   CameraOff,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Flag,
   Hash,
+  Layers,
   MapPin,
   ScanLine,
   ShieldAlert,
@@ -19,6 +24,7 @@ import {
 } from "lucide-react";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+import jsQR from "jsqr";
 
 type CheckpointEvent = {
   id: string;
@@ -29,6 +35,7 @@ type CheckpointEvent = {
   parent_event_id?: string | null;
   parent_event_title?: string | null;
   committee_id?: string | null;
+  committee_name?: string | null;
   team_mode?: "solo" | "team";
   can_manage?: boolean;
 };
@@ -151,10 +158,18 @@ function formatEventDate(value: string): string {
   });
 }
 
-export default function ScanPage() {
+function ScanContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const urlCheckpointId = (searchParams.get("checkpoint") ?? "").trim();
+  const urlMode = (searchParams.get("mode") ?? "").trim().toLowerCase();
+  const isDeskOpen = urlCheckpointId !== "" || urlMode === "universal";
+
   const { user, status: authStatus, error: authError } = useAuth();
   const [checkpoints, setCheckpoints] = useState<CheckpointEvent[]>([]);
-  const [checkpointId, setCheckpointId] = useState("");
+  const [loadingEvents, setLoadingEvents] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
+
   const [gateName, setGateName] = useState("Main Gate");
   const [manualCode, setManualCode] = useState("");
   const [verifying, setVerifying] = useState(false);
@@ -166,20 +181,21 @@ export default function ScanPage() {
   const [nativeScanSupported, setNativeScanSupported] = useState(true);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastScannedRef = useRef<{ code: string; ts: number }>({ code: "", ts: 0 });
   const verifyingRef = useRef(false);
   const gateNameRef = useRef(gateName);
-  const checkpointIdRef = useRef(checkpointId);
+  const checkpointIdRef = useRef(urlCheckpointId);
 
   useEffect(() => {
     gateNameRef.current = gateName;
   }, [gateName]);
 
   useEffect(() => {
-    checkpointIdRef.current = checkpointId;
-  }, [checkpointId]);
+    checkpointIdRef.current = urlCheckpointId;
+  }, [urlCheckpointId]);
 
   useEffect(() => {
     document.title = "Gate Scanner · UniTik";
@@ -189,11 +205,11 @@ export default function ScanPage() {
   const canScan =
     user?.role === "organizer" || user?.role === "admin" || Boolean(user?.can_scan);
 
-  // Load scannable checkpoints (standalone events, umbrella fests, and sub-events)
   useEffect(() => {
     if (authStatus !== "authenticated" || !user || !canScan) return;
 
     let cancelled = false;
+    setLoadingEvents(true);
     api<{ ok: true; events: CheckpointEvent[] }>("/events/list.php")
       .then((res) => {
         if (cancelled) return;
@@ -207,7 +223,10 @@ export default function ScanPage() {
         setCheckpoints(scannable);
       })
       .catch(() => {
-        // Scanner still works in Auto / Standalone mode if event list fails
+        // Still allow Universal Scanner if event list fails
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEvents(false);
       });
 
     return () => {
@@ -231,17 +250,17 @@ export default function ScanPage() {
     const standalone = checkpoints.filter(
       (e) => !e.event_kind || e.event_kind === "standalone"
     );
-    const active = checkpoints.find((e) => e.id === checkpointId) ?? null;
+    const active = checkpoints.find((e) => e.id === urlCheckpointId) ?? null;
 
     return {
       festsWithSubs: grouped,
       standaloneCheckpoints: standalone,
       activeCheckpoint: active,
     };
-  }, [checkpoints, checkpointId]);
+  }, [checkpoints, urlCheckpointId]);
 
   const activeCheckpointLabel = useMemo(() => {
-    if (!activeCheckpoint) return "Auto · Standalone Only";
+    if (!activeCheckpoint) return "Universal · Standalone Auto";
     if (activeCheckpoint.event_kind === "fest") {
       return `${activeCheckpoint.title} · Main Gate`;
     }
@@ -255,6 +274,24 @@ export default function ScanPage() {
   useEffect(() => {
     activeCheckpointLabelRef.current = activeCheckpointLabel;
   }, [activeCheckpointLabel]);
+
+  // Auto-set Gate Label whenever locked checkpoint changes
+  useEffect(() => {
+    if (activeCheckpoint) {
+      setGateName(
+        activeCheckpoint.event_kind === "fest"
+          ? `${activeCheckpoint.title} · Main Gate`
+          : `${activeCheckpoint.title} (${activeCheckpoint.venue})`
+      );
+      document.title = `${activeCheckpoint.title} Scanner · UniTik`;
+    } else if (urlMode === "universal") {
+      setGateName("Main Gate");
+      document.title = "Universal Scanner · UniTik";
+    } else {
+      document.title = "Scanner Hub · UniTik";
+    }
+    setVerdict(null);
+  }, [activeCheckpoint, urlMode]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -276,6 +313,26 @@ export default function ScanPage() {
       stopCamera();
     };
   }, [stopCamera]);
+
+  // Stop camera if navigating back to the Scanner Hub
+  useEffect(() => {
+    if (!isDeskOpen) {
+      stopCamera();
+    }
+  }, [isDeskOpen, stopCamera]);
+
+  function copyScannerLink(targetId: string) {
+    if (typeof window === "undefined" || !navigator.clipboard) return;
+    const url =
+      targetId === "universal"
+        ? `${window.location.origin}/scan?mode=universal`
+        : `${window.location.origin}/scan?checkpoint=${encodeURIComponent(targetId)}`;
+    void navigator.clipboard.writeText(url);
+    setCopiedId(targetId);
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === targetId ? "" : prev));
+    }, 1800);
+  }
 
   const verifyCode = useCallback(async (raw: string) => {
     const code = raw.trim().toUpperCase();
@@ -358,34 +415,53 @@ export default function ScanPage() {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" } },
+        video: {
+          facingMode: { ideal: "environment" },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
         audio: false,
       });
       streamRef.current = stream;
       setCameraOn(true);
 
-      if (videoRef.current !== null) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+      const video = videoRef.current;
+      if (video !== null) {
+        video.srcObject = stream;
+        await video.play();
       }
 
-      const DetectorCtor = getBarcodeDetectorCtor();
-      if (DetectorCtor === null) {
-        setCameraError(
-          "Live camera preview is active, but automatic QR decoding requires Chromium (Chrome/Brave/Edge). Use manual entry below."
-        );
+      if (canvasRef.current === null) {
+        canvasRef.current = document.createElement("canvas");
+      }
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+
+      if (ctx === null) {
+        setCameraError("Canvas 2D context is unavailable in this browser.");
         return;
       }
 
-      const detector = new DetectorCtor({ formats: ["qr_code"] });
+      let lastTick = 0;
 
-      const tick = async () => {
+      const tick = async (timestamp: number) => {
         if (streamRef.current === null) return;
-        const video = videoRef.current;
-        if (video !== null && video.readyState >= 2 && !verifyingRef.current) {
-          try {
-            const barcodes = await detector.detect(video);
-            const rawValue = barcodes[0]?.rawValue?.trim().toUpperCase() ?? "";
+
+        // Decode ~6–7 frames/sec to keep CPU low while staying instant
+        if (timestamp - lastTick >= 150) {
+          lastTick = timestamp;
+          const v = videoRef.current;
+          if (v !== null && v.readyState >= 2 && v.videoWidth > 0 && !verifyingRef.current) {
+            canvas.width = v.videoWidth;
+            canvas.height = v.videoHeight;
+            ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+
+            const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
+              inversionAttempts: "attemptBoth",
+            });
+
+            const rawValue = decoded?.data?.trim().toUpperCase() ?? "";
             if (rawValue !== "") {
               const now = Date.now();
               const sameCode = lastScannedRef.current.code === rawValue;
@@ -394,19 +470,18 @@ export default function ScanPage() {
                 await verifyCode(rawValue);
               }
             }
-          } catch {
-            // Ignore transient frame decode errors while camera focuses
           }
         }
+
         if (streamRef.current !== null) {
-          rafRef.current = requestAnimationFrame(() => {
-            void tick();
+          rafRef.current = requestAnimationFrame((ts) => {
+            void tick(ts);
           });
         }
       };
 
-      rafRef.current = requestAnimationFrame(() => {
-        void tick();
+      rafRef.current = requestAnimationFrame((ts) => {
+        void tick(ts);
       });
     } catch {
       stopCamera();
@@ -429,7 +504,7 @@ export default function ScanPage() {
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
       <p className="inline-flex items-center gap-2 font-mono text-xs uppercase tracking-[0.2em] text-muted">
         <ScanLine className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-        Gate Operations · Checkpoint Scanner
+        Gate Operations · {isDeskOpen ? "Live Checkpoint Scanner" : "Event-Wise Scanner Hub"}
       </p>
 
       {authStatus === "loading" ? (
@@ -493,17 +568,272 @@ export default function ScanPage() {
         </div>
       ) : null}
 
-      {authStatus === "authenticated" && canScan ? (
+      {/* =================================================================== */}
+      {/* VIEW 1: EVENT-WISE SCANNER HUB (/scan with no checkpoint param)     */}
+      {/* =================================================================== */}
+      {authStatus === "authenticated" && canScan && !isDeskOpen ? (
         <div className="mt-5 space-y-10">
-          {/* Header + Shift KPIs */}
-          <div className="flex flex-col gap-6 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
+          <div className="flex flex-col gap-5 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
             <div>
               <h1 className="font-display text-4xl font-bold leading-none tracking-tight text-fg md:text-5xl">
-                Door scanner.
+                Choose a scanner.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Pick your Active Checkpoint for Umbrella Fest Main Gates and Sub-Events, or leave
-                on Auto for standalone passes.
+                Open a dedicated, locked scanner for Main Gate, Football, or any sub-event—or copy
+                its direct link to share with volunteers stationed at that desk.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <Link
+                href="/scan?mode=universal"
+                className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-surface px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
+              >
+                <ScanLine className="h-4 w-4 text-accent" strokeWidth={1.75} />
+                Universal Scanner
+              </Link>
+            </div>
+          </div>
+
+          {loadingEvents ? (
+            <p className="font-mono text-xs uppercase tracking-wider text-muted">
+              Loading your assigned event checkpoints…
+            </p>
+          ) : null}
+
+          {/* Umbrella Fests & Sub-Event Scanners */}
+          {festsWithSubs.map(({ fest, subs }) => (
+            <div key={fest.id} className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-accent" strokeWidth={2} />
+                  <h2 className="font-display text-2xl font-bold tracking-tight text-fg">
+                    {fest.title}
+                  </h2>
+                  {fest.committee_name ? (
+                    <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+                      · {fest.committee_name}
+                    </span>
+                  ) : null}
+                </div>
+                <span className="font-mono text-[11px] uppercase tracking-wider text-muted tabular-nums">
+                  {subs.length + 1} Checkpoints
+                </span>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {/* Main Gate Scanner Card */}
+                <div className="flex flex-col justify-between border-2 border-fg bg-fg p-5 rounded-card text-bg shadow-[4px_4px_0px_var(--accent)]">
+                  <div>
+                    <p className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-accent">
+                      ★ Fest Main Gate
+                    </p>
+                    <h3 className="mt-1.5 font-display text-2xl font-bold">
+                      Scanner for Main Gate
+                    </h3>
+                    <p className="mt-1 font-mono text-xs opacity-75">
+                      {fest.venue} · {formatEventDate(fest.event_date)}
+                    </p>
+                  </div>
+
+                  <div className="mt-5 flex items-center gap-2">
+                    <Link
+                      href={`/scan?checkpoint=${encodeURIComponent(fest.id)}`}
+                      className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-card border border-bg bg-accent px-3 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg"
+                    >
+                      Open Scanner
+                      <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => copyScannerLink(fest.id)}
+                      title="Copy direct Main Gate scanner link"
+                      className="inline-flex h-10 items-center gap-1 rounded-card border border-bg/40 px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-bg hover:border-bg"
+                    >
+                      {copiedId === fest.id ? (
+                        <Check className="h-3.5 w-3.5 text-accent" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      {copiedId === fest.id ? "Copied" : "Link"}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Individual Sub-Event Scanner Cards */}
+                {subs.map((sub) => (
+                  <div
+                    key={sub.id}
+                    className="flex flex-col justify-between border border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)]"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                          Sub-Event Scanner
+                        </p>
+                        {sub.team_mode === "team" ? (
+                          <span className="border border-stamp px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-stamp">
+                            Team
+                          </span>
+                        ) : null}
+                      </div>
+                      <h3 className="mt-1.5 font-display text-2xl font-bold text-fg">
+                        Scanner for {sub.title}
+                      </h3>
+                      <p className="mt-1 font-mono text-xs text-muted">
+                        {sub.venue} · {formatEventDate(sub.event_date)}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center gap-2">
+                      <Link
+                        href={`/scan?checkpoint=${encodeURIComponent(sub.id)}`}
+                        className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-3 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[2px_2px_0px_var(--fg)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
+                      >
+                        Open Scanner
+                        <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => copyScannerLink(sub.id)}
+                        title={`Copy direct scanner link for ${sub.title}`}
+                        className="inline-flex h-10 items-center gap-1 rounded-card border border-line bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:border-fg"
+                      >
+                        {copiedId === sub.id ? (
+                          <Check className="h-3.5 w-3.5 text-stamp" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedId === sub.id ? "Copied" : "Link"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+
+          {/* Standalone Event Scanners */}
+          {standaloneCheckpoints.length > 0 ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-line pb-2.5">
+                <h2 className="font-display text-2xl font-bold tracking-tight text-fg">
+                  Standalone Event Scanners
+                </h2>
+                <span className="font-mono text-[11px] uppercase tracking-wider text-muted tabular-nums">
+                  {standaloneCheckpoints.length} Events
+                </span>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {standaloneCheckpoints.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="flex flex-col justify-between border border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)]"
+                  >
+                    <div>
+                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                        Standalone · {ev.committee_name ?? "Planner Gate"}
+                      </p>
+                      <h3 className="mt-1.5 font-display text-2xl font-bold text-fg">
+                        Scanner for {ev.title}
+                      </h3>
+                      <p className="mt-1 font-mono text-xs text-muted">
+                        {ev.venue} · {formatEventDate(ev.event_date)}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 flex items-center gap-2">
+                      <Link
+                        href={`/scan?checkpoint=${encodeURIComponent(ev.id)}`}
+                        className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-3 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[2px_2px_0px_var(--fg)]"
+                      >
+                        Open Scanner
+                        <ArrowUpRight className="h-3.5 w-3.5" strokeWidth={2} />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => copyScannerLink(ev.id)}
+                        className="inline-flex h-10 items-center gap-1 rounded-card border border-line bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:border-fg"
+                      >
+                        {copiedId === ev.id ? (
+                          <Check className="h-3.5 w-3.5 text-stamp" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {copiedId === ev.id ? "Copied" : "Link"}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {!loadingEvents && festsWithSubs.length === 0 && standaloneCheckpoints.length === 0 ? (
+            <div className="border border-dashed border-line bg-surface p-8 rounded-card text-center">
+              <p className="font-mono text-xs uppercase tracking-[0.16em] text-muted">
+                No Events Assigned to Your Account Yet
+              </p>
+              <p className="mt-2 text-sm text-muted">
+                Publish an event on `/events` or ask your Teacher-in-Charge to link an event to
+                your committee.
+              </p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {/* =================================================================== */}
+      {/* VIEW 2: LOCKED EVENT SCANNER DESK (/scan?checkpoint=... or universal)*/}
+      {/* =================================================================== */}
+      {authStatus === "authenticated" && canScan && isDeskOpen ? (
+        <div className="mt-5 space-y-8">
+          {/* Header + Back to Hub + Shift KPIs */}
+          <div className="flex flex-col gap-6 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopCamera();
+                    router.push("/scan");
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:border-fg"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" strokeWidth={2} />
+                  All Scanners
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => copyScannerLink(urlCheckpointId || "universal")}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-card border border-fg bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
+                >
+                  {copiedId === (urlCheckpointId || "universal") ? (
+                    <Check className="h-3.5 w-3.5 text-stamp" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copiedId === (urlCheckpointId || "universal")
+                    ? "Link Copied"
+                    : "Copy Desk Link"}
+                </button>
+              </div>
+
+              <h1 className="font-display text-4xl font-bold leading-none tracking-tight text-fg md:text-5xl">
+                {activeCheckpoint
+                  ? activeCheckpoint.event_kind === "fest"
+                    ? `${activeCheckpoint.title} · Main Gate`
+                    : `Scanner for ${activeCheckpoint.title}`
+                  : "Universal Scanner."}
+              </h1>
+              <p className="max-w-xl font-mono text-xs uppercase tracking-[0.14em] text-muted">
+                {activeCheckpoint
+                  ? `Locked Checkpoint · ${activeCheckpoint.venue} · ${formatEventDate(
+                      activeCheckpoint.event_date
+                    )}`
+                  : "Auto Mode · Validates any standalone pass you are authorized to scan"}
               </p>
             </div>
 
@@ -528,11 +858,12 @@ export default function ScanPage() {
           </div>
 
           <div className="grid items-start gap-8 lg:grid-cols-12">
-            {/* Left: Checkpoint Picker, Camera & Manual Code Desk */}
+            {/* Left: Camera & Manual Code Desk */}
             <div className="space-y-6 lg:col-span-6">
               <div className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]">
                 <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-                  <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
+                    <Flag className="h-3.5 w-3.5 text-accent" strokeWidth={2} />
                     Optical Scanner
                   </span>
                   <button
@@ -559,62 +890,6 @@ export default function ScanPage() {
                 </div>
 
                 <div className="p-5 space-y-4">
-                  {/* Active Checkpoint Picker */}
-                  <div>
-                    <label
-                      htmlFor="checkpoint-select"
-                      className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"
-                    >
-                      <Flag className="h-3 w-3 text-accent" strokeWidth={2} />
-                      Active Checkpoint (Required for Master Fest QRs)
-                    </label>
-                    <select
-                      id="checkpoint-select"
-                      value={checkpointId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setCheckpointId(nextId);
-                        const found = checkpoints.find((c) => c.id === nextId);
-                        if (found) {
-                          setGateName(
-                            found.event_kind === "fest"
-                              ? `${found.title} · Main Gate`
-                              : `${found.title} (${found.venue})`
-                          );
-                        } else {
-                          setGateName("Main Gate");
-                        }
-                      }}
-                      className="mt-1.5 h-11 w-full rounded-card border border-fg bg-bg px-3 font-mono text-xs font-semibold text-fg focus:border-accent"
-                    >
-                      <option value="">Auto · Standalone Events Only</option>
-
-                      {festsWithSubs.map(({ fest, subs }) => (
-                        <optgroup key={fest.id} label={`FEST · ${fest.title}`}>
-                          <option value={fest.id}>
-                            ★ {fest.title} — Main Gate Pass
-                          </option>
-                          {subs.map((sub) => (
-                            <option key={sub.id} value={sub.id}>
-                              ↳ {sub.title}
-                              {sub.team_mode === "team" ? " [TEAM]" : ""} · {sub.venue}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-
-                      {standaloneCheckpoints.length > 0 ? (
-                        <optgroup label="STANDALONE EVENTS">
-                          {standaloneCheckpoints.map((ev) => (
-                            <option key={ev.id} value={ev.id}>
-                              {ev.title} · {ev.venue}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ) : null}
-                    </select>
-                  </div>
-
                   {/* Gate Label Input */}
                   <div>
                     <label
@@ -719,8 +994,9 @@ export default function ScanPage() {
                     Awaiting First Scan
                   </p>
                   <p className="mt-2 max-w-xs text-sm text-muted">
-                    Verified checkpoint admissions stamp green. Unregistered sub-events, duplicates,
-                    or forged signatures halt in vermilion.
+                    Verified admissions for{" "}
+                    <strong className="text-fg">{activeCheckpointLabel}</strong> stamp green.
+                    Unregistered sub-events, duplicates, or forged signatures halt in vermilion.
                   </p>
                 </div>
               ) : verdict.kind === "admitted" ? (
@@ -873,7 +1149,7 @@ export default function ScanPage() {
                     </span>
                   </div>
                   <div className="p-6 space-y-2">
-                    <p className="font-mono text-base font-bold tracking-widest text-fg">
+                    <p className="break-all font-mono text-base font-bold tracking-widest text-fg">
                       {verdict.code}
                     </p>
                     <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
@@ -942,5 +1218,21 @@ export default function ScanPage() {
         </div>
       ) : null}
     </section>
+  );
+}
+
+export default function ScanPage() {
+  return (
+    <Suspense
+      fallback={
+        <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
+          <p className="font-mono text-xs uppercase tracking-[0.2em] text-muted">
+            Loading scanner hub…
+          </p>
+        </section>
+      }
+    >
+      <ScanContent />
+    </Suspense>
   );
 }

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { ArrowUpRight, Hash, Lock, Mail, ShieldAlert, Ticket, UserRound } from "lucide-react";
 import { ApiError, api, type AuthResponse } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+import { PasswordInput } from "../../components/PasswordInput";
 
 function failureMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -203,19 +204,20 @@ export default function SignupPage() {
                     8–72 chars
                   </span>
                 </div>
-                <input
-                  id="password"
-                  name="password"
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="Choose a strong password"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 transition-colors focus:border-fg"
-                  required
-                  minLength={8}
-                  maxLength={72}
-                />
+                <div className="mt-2">
+                  <PasswordInput
+                    id="password"
+                    name="password"
+                    autoComplete="new-password"
+                    placeholder="Choose a strong password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    className="h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 transition-colors focus:border-fg"
+                    required
+                    minLength={8}
+                    maxLength={72}
+                  />
+                </div>
               </div>
             </div>
 

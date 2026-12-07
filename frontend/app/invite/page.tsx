@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { ApiError, api, type AuthResponse } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+import { PasswordInput } from "../../components/PasswordInput";
 
 type InviteDepartment = {
   id: string;
@@ -346,18 +347,19 @@ function InviteContent() {
                           8–72 chars
                         </span>
                       </div>
-                      <input
-                        id="invite-password"
-                        type="password"
-                        autoComplete="new-password"
-                        minLength={8}
-                        maxLength={72}
-                        placeholder="Choose a strong password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-4 text-base text-fg focus:border-fg"
-                        required
-                      />
+                      <div className="mt-2">
+                        <PasswordInput
+                          id="invite-password"
+                          autoComplete="new-password"
+                          minLength={8}
+                          maxLength={72}
+                          placeholder="Choose a strong password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="h-11 w-full rounded-card border border-line bg-bg px-4 text-base text-fg focus:border-fg"
+                          required
+                        />
+                      </div>
                     </div>
                   </>
                 ) : (
@@ -400,16 +402,17 @@ function InviteContent() {
                           <Lock className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
                           Confirm Account Password
                         </label>
-                        <input
-                          id="invite-existing-password"
-                          type="password"
-                          autoComplete="current-password"
-                          placeholder="Enter your UniTik password"
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-4 text-base text-fg focus:border-fg"
-                          required
-                        />
+                        <div className="mt-2">
+                          <PasswordInput
+                            id="invite-existing-password"
+                            autoComplete="current-password"
+                            placeholder="Enter your UniTik password"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="h-11 w-full rounded-card border border-line bg-bg px-4 text-base text-fg focus:border-fg"
+                            required
+                          />
+                        </div>
                       </div>
                     ) : null}
                   </>

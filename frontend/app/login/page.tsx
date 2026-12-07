@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { ApiError, api, type AuthResponse } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+import { PasswordInput } from "../../components/PasswordInput";
 
 type AuthMode = "login" | "forgot" | "reset";
 
@@ -235,17 +236,18 @@ export default function LoginPage() {
                         Forgot password?
                       </button>
                     </div>
-                    <input
-                      id="password"
-                      name="password"
-                      type="password"
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                      className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 transition-colors focus:border-fg"
-                      required
-                    />
+                    <div className="mt-2">
+                      <PasswordInput
+                        id="password"
+                        name="password"
+                        autoComplete="current-password"
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        className="h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 transition-colors focus:border-fg"
+                        required
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -402,18 +404,19 @@ export default function LoginPage() {
                         8–72 chars
                       </span>
                     </div>
-                    <input
-                      id="reset-new-password"
-                      type="password"
-                      autoComplete="new-password"
-                      placeholder="Choose a new password"
-                      value={newPassword}
-                      onChange={(event) => setNewPassword(event.target.value)}
-                      className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 focus:border-fg"
-                      required
-                      minLength={8}
-                      maxLength={72}
-                    />
+                    <div className="mt-2">
+                      <PasswordInput
+                        id="reset-new-password"
+                        autoComplete="new-password"
+                        placeholder="Choose a new password"
+                        value={newPassword}
+                        onChange={(event) => setNewPassword(event.target.value)}
+                        className="h-12 w-full rounded-card border border-line bg-bg px-4 text-base text-fg placeholder:text-muted/60 focus:border-fg"
+                        required
+                        minLength={8}
+                        maxLength={72}
+                      />
+                    </div>
                   </div>
                 </div>
 
