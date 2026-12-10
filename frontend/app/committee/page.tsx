@@ -232,7 +232,7 @@ export default function CommitteePage() {
     }
   }, [authStatus, mustChangePassword, loadCommittees]);
 
-  // Hot-loading: instant sync on tab focus, visibility return, BroadcastChannel, and 6s active poll
+  // Hot-loading: instant sync on tab focus, visibility return, BroadcastChannel, and 15s active poll
   useEffect(() => {
     if (authStatus !== "authenticated" || mustChangePassword) return;
 
@@ -244,7 +244,7 @@ export default function CommitteePage() {
 
     window.addEventListener("focus", triggerSync);
     document.addEventListener("visibilitychange", triggerSync);
-    const intervalId = window.setInterval(triggerSync, 6000);
+    const intervalId = window.setInterval(triggerSync, 15000);
 
     let channel: BroadcastChannel | null = null;
     if (typeof BroadcastChannel !== "undefined") {
@@ -535,23 +535,59 @@ export default function CommitteePage() {
     return map;
   }, [activeCommittee]);
 
-  const invitableDepts = useMemo(() => {
-    if (!activeCommittee) return [];
-    const role = activeCommittee.my_role;
-    if (role.is_owner || role.rank === "chairperson" || role.rank === "director") {
-      return activeCommittee.departments;
-    }
-    return activeCommittee.departments.filter((d) => role.department_ids.includes(d.id));
-  }, [activeCommittee]);
+  const chairpersons = useMemo(
+    () => (activeCommittee?.members ?? []).filter((m) => m.rank === "chairperson"),
+    [activeCommittee]
+  );
+  const directors = useMemo(
+    () => (activeCommittee?.members ?? []).filter((m) => m.rank === "director"),
+    [activeCommittee]
+  );
+  const vcps = useMemo(
+    () => (activeCommittee?.members ?? []).filter((m) => m.rank === "vcp"),
+    [activeCommittee]
+  );
 
-  const chairpersons = (activeCommittee?.members ?? []).filter((m) => m.rank === "chairperson");
-  const directors = (activeCommittee?.members ?? []).filter((m) => m.rank === "director");
-  const vcps = (activeCommittee?.members ?? []).filter((m) => m.rank === "vcp");
   const onboardedCount = (activeCommittee?.members ?? []).filter(
     (m) => m.onboarding_status !== "pending" && !m.must_change_password
   ).length;
 
-  const vcpCoveredDeptIds = new Set(vcps.flatMap((v) => v.department_ids));
+  const vcpCoveredDeptIds = useMemo(
+    () => new Set(vcps.flatMap((v) => v.department_ids)),
+    [vcps]
+  );
+
+  const otherVcpDeptIds = useMemo(() => {
+    const normalizedEmail = memberEmail.trim().toLowerCase();
+    return new Set(
+      vcps
+        .filter((v) => v.email.trim().toLowerCase() !== normalizedEmail)
+        .flatMap((v) => v.department_ids)
+    );
+  }, [vcps, memberEmail]);
+
+  const invitableDepts = useMemo(() => {
+    if (!activeCommittee) return [];
+    const role = activeCommittee.my_role;
+    const baseDepts =
+      role.is_owner || role.rank === "chairperson" || role.rank === "director"
+        ? activeCommittee.departments
+        : activeCommittee.departments.filter((d) => role.department_ids.includes(d.id));
+
+    if (inviteRank === "vcp") {
+      return baseDepts.filter((d) => !otherVcpDeptIds.has(d.id));
+    }
+    return baseDepts;
+  }, [activeCommittee, inviteRank, otherVcpDeptIds]);
+
+  useEffect(() => {
+    const allowed = new Set(invitableDepts.map((d) => d.id));
+    setInviteDeptIds((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [invitableDepts]);
+
   const unassignedDepts = (activeCommittee?.departments ?? []).filter(
     (d) => !vcpCoveredDeptIds.has(d.id)
   );
@@ -1333,8 +1369,9 @@ export default function CommitteePage() {
 
                             {invitableDepts.length === 0 ? (
                               <p className="mt-2 font-mono text-xs text-accent">
-                                Add departments first in the Departments tab before adding VCPs,
-                                Heads, or Members.
+                                {inviteRank === "vcp" && activeCommittee.departments.length > 0
+                                  ? "All departments are already assigned to active VCPs. Remove or edit an existing VCP to free up departments."
+                                  : "Add departments first in the Departments tab before adding VCPs, Heads, or Members."}
                               </p>
                             ) : (
                               <div className="mt-2 flex flex-wrap gap-2">

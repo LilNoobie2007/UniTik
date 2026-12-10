@@ -301,8 +301,8 @@ function unitik_verify_committee_departments(PDO $pdo, string $committeeId, arra
 }
 
 /**
- * Hydrates a single committee with departments, active roster (including onboarding & live presence),
- * legacy pending invites, and actor capabilities in minimal DB round-trips.
+ * Hydrates a single committee (metadata, departments, active roster, presence,
+ * legacy invites, and actor capabilities) in a single PostgreSQL round trip.
  *
  * @param array<string, mixed> $user
  * @param array<string, mixed>|null $preResolvedActor
@@ -314,91 +314,207 @@ function unitik_hydrate_committee(
     array $user,
     ?array $preResolvedActor = null
 ): ?array {
-    $actor = $preResolvedActor ?? unitik_committee_actor($pdo, $user, $committeeId);
-    if ($actor === null) {
-        return null;
-    }
-
-    $cStmt = $pdo->prepare(
-        'SELECT c.id, c.organizer_id, c.name, c.academic_year, c.description, c.status, c.created_at,
-                o.full_name AS organizer_name, o.email AS organizer_email, o.last_seen_at AS organizer_last_seen_at
-         FROM committees c
-         JOIN organizers o ON o.id = c.organizer_id
-         WHERE c.id = :id
-         LIMIT 1'
+    $stmt = $pdo->prepare(
+        "WITH target AS (
+            SELECT CAST(:committee_id AS uuid) AS cid
+        )
+        SELECT
+            c.id,
+            c.organizer_id,
+            c.name,
+            c.academic_year,
+            c.description,
+            c.status,
+            c.created_at,
+            o.full_name AS organizer_name,
+            o.email AS organizer_email,
+            o.last_seen_at AS organizer_last_seen_at,
+            COALESCE((
+                SELECT json_agg(
+                    json_build_object(
+                        'id', d.id,
+                        'name', d.name,
+                        'description', d.description,
+                        'created_at', d.created_at
+                    )
+                    ORDER BY d.name ASC
+                )
+                FROM committee_departments d
+                WHERE d.committee_id = c.id
+            ), '[]'::json) AS departments_json,
+            COALESCE((
+                SELECT json_agg(sub_m.m_obj ORDER BY sub_m.joined_at ASC)
+                FROM (
+                    SELECT
+                        cm.joined_at,
+                        json_build_object(
+                            'id', cm.id,
+                            'student_id', cm.student_id,
+                            'rank', cm.rank,
+                            'position_title', cm.position_title,
+                            'joined_at', cm.joined_at,
+                            'full_name', s.full_name,
+                            'email', s.email,
+                            'roll_number', s.roll_number,
+                            'is_verified', s.is_verified,
+                            'must_change_password', s.must_change_password,
+                            'last_seen_at', s.last_seen_at,
+                            'department_ids', COALESCE(
+                                json_agg(cmd.department_id) FILTER (WHERE cmd.department_id IS NOT NULL),
+                                '[]'::json
+                            )
+                        ) AS m_obj
+                    FROM committee_members cm
+                    JOIN students s ON s.id = cm.student_id
+                    LEFT JOIN committee_member_departments cmd ON cmd.member_id = cm.id
+                    WHERE cm.committee_id = c.id AND cm.status = 'active'
+                    GROUP BY cm.id, s.id
+                ) sub_m
+            ), '[]'::json) AS members_json,
+            COALESCE((
+                SELECT json_agg(
+                    json_build_object(
+                        'id', ci.id,
+                        'email', ci.email,
+                        'rank', ci.rank,
+                        'position_title', ci.position_title,
+                        'department_ids', ci.department_ids,
+                        'expires_at', ci.expires_at,
+                        'created_at', ci.created_at
+                    )
+                    ORDER BY ci.created_at DESC
+                )
+                FROM committee_invites ci
+                WHERE ci.committee_id = c.id
+                  AND ci.accepted_at IS NULL
+                  AND ci.revoked_at IS NULL
+                  AND ci.expires_at > CURRENT_TIMESTAMP
+            ), '[]'::json) AS invites_json
+        FROM committees c
+        JOIN target t ON c.id = t.cid
+        JOIN organizers o ON o.id = c.organizer_id
+        LIMIT 1"
     );
-    $cStmt->execute(['id' => $committeeId]);
-    $cRow = $cStmt->fetch();
+    $stmt->execute(['committee_id' => $committeeId]);
+    $cRow = $stmt->fetch();
     if ($cRow === false) {
         return null;
     }
 
-    $dStmt = $pdo->prepare(
-        'SELECT id, name, description, created_at
-         FROM committee_departments
-         WHERE committee_id = :committee_id
-         ORDER BY name ASC'
-    );
-    $dStmt->execute(['committee_id' => $committeeId]);
+    $departmentsRaw = json_decode((string) ($cRow['departments_json'] ?? '[]'), true);
     $departments = [];
-    foreach ($dStmt->fetchAll() as $dRow) {
-        if (!is_array($dRow)) {
-            continue;
+    if (is_array($departmentsRaw)) {
+        foreach ($departmentsRaw as $dRow) {
+            if (!is_array($dRow)) {
+                continue;
+            }
+            $departments[] = [
+                'id' => (string) $dRow['id'],
+                'name' => (string) $dRow['name'],
+                'description' => isset($dRow['description']) && $dRow['description'] !== null
+                    ? (string) $dRow['description']
+                    : null,
+                'created_at' => (string) $dRow['created_at'],
+            ];
         }
-        $departments[] = [
-            'id' => (string) $dRow['id'],
-            'name' => (string) $dRow['name'],
-            'description' => $dRow['description'] !== null ? (string) $dRow['description'] : null,
-            'created_at' => (string) $dRow['created_at'],
-        ];
     }
 
-    // Single joined query for members + their assigned department UUIDs
-    $mStmt = $pdo->prepare(
-        "SELECT cm.id, cm.student_id, cm.rank, cm.position_title, cm.joined_at,
-                s.full_name, s.email, s.roll_number, s.is_verified,
-                s.must_change_password, s.last_seen_at,
-                COALESCE(json_agg(cmd.department_id) FILTER (WHERE cmd.department_id IS NOT NULL), '[]'::json) AS dept_ids_json
-         FROM committee_members cm
-         JOIN students s ON s.id = cm.student_id
-         LEFT JOIN committee_member_departments cmd ON cmd.member_id = cm.id
-         WHERE cm.committee_id = :committee_id AND cm.status = 'active'
-         GROUP BY cm.id, s.id
-         ORDER BY cm.joined_at ASC"
-    );
-    $mStmt->execute(['committee_id' => $committeeId]);
-
+    $membersRaw = json_decode((string) ($cRow['members_json'] ?? '[]'), true);
     $members = [];
-    foreach ($mStmt->fetchAll() as $mRow) {
-        if (!is_array($mRow)) {
-            continue;
-        }
-        $rank = (string) $mRow['rank'];
-        $title = $mRow['position_title'] !== null ? (string) $mRow['position_title'] : null;
-        $mustChange = unitik_to_bool($mRow['must_change_password'] ?? false);
-        $lastSeen = isset($mRow['last_seen_at']) && $mRow['last_seen_at'] !== null
-            ? (string) $mRow['last_seen_at']
-            : null;
-        $rawDepts = json_decode((string) ($mRow['dept_ids_json'] ?? '[]'), true);
-        $deptIds = is_array($rawDepts) ? array_values(array_map('strval', $rawDepts)) : [];
+    $matchedStudentMember = null;
+    $userIdLower = strtolower((string) $user['id']);
 
-        $members[] = [
-            'id' => (string) $mRow['id'],
-            'student_id' => (string) $mRow['student_id'],
-            'full_name' => (string) $mRow['full_name'],
-            'email' => (string) $mRow['email'],
-            'roll_number' => $mRow['roll_number'] !== null ? (string) $mRow['roll_number'] : null,
-            'is_verified' => unitik_to_bool($mRow['is_verified'] ?? false),
-            'must_change_password' => $mustChange,
-            'onboarding_status' => $mustChange ? 'pending' : 'onboarded',
-            'last_seen_at' => $lastSeen,
-            'is_online' => unitik_is_recent_online($lastSeen),
-            'rank' => $rank,
-            'position_title' => $title,
-            'display_role' => unitik_committee_rank_label($rank, $title),
-            'department_ids' => $deptIds,
-            'joined_at' => (string) $mRow['joined_at'],
-        ];
+    if (is_array($membersRaw)) {
+        foreach ($membersRaw as $mRow) {
+            if (!is_array($mRow)) {
+                continue;
+            }
+            $rank = (string) $mRow['rank'];
+            $title = isset($mRow['position_title']) && $mRow['position_title'] !== null
+                ? (string) $mRow['position_title']
+                : null;
+            $mustChange = unitik_to_bool($mRow['must_change_password'] ?? false);
+            $lastSeen = isset($mRow['last_seen_at']) && $mRow['last_seen_at'] !== null
+                ? (string) $mRow['last_seen_at']
+                : null;
+            $deptIds = is_array($mRow['department_ids'] ?? null)
+                ? array_values(array_map('strval', $mRow['department_ids']))
+                : [];
+
+            $memberItem = [
+                'id' => (string) $mRow['id'],
+                'student_id' => (string) $mRow['student_id'],
+                'full_name' => (string) $mRow['full_name'],
+                'email' => (string) $mRow['email'],
+                'roll_number' => isset($mRow['roll_number']) && $mRow['roll_number'] !== null
+                    ? (string) $mRow['roll_number']
+                    : null,
+                'is_verified' => unitik_to_bool($mRow['is_verified'] ?? false),
+                'must_change_password' => $mustChange,
+                'onboarding_status' => $mustChange ? 'pending' : 'onboarded',
+                'last_seen_at' => $lastSeen,
+                'is_online' => unitik_is_recent_online($lastSeen),
+                'rank' => $rank,
+                'position_title' => $title,
+                'display_role' => unitik_committee_rank_label($rank, $title),
+                'department_ids' => $deptIds,
+                'joined_at' => (string) $mRow['joined_at'],
+            ];
+
+            if (strtolower($memberItem['student_id']) === $userIdLower) {
+                $matchedStudentMember = $memberItem;
+            }
+            $members[] = $memberItem;
+        }
+    }
+
+    $actor = $preResolvedActor;
+    if ($actor === null) {
+        if ($user['role'] === 'organizer' || $user['role'] === 'admin') {
+            $isOwner = strtolower((string) $cRow['organizer_id']) === $userIdLower;
+            if ($isOwner) {
+                $actor = [
+                    'committee_id' => $committeeId,
+                    'is_owner' => true,
+                    'is_admin' => $user['role'] === 'admin',
+                    'kind' => 'organizer',
+                    'rank' => 'organizer',
+                    'position_title' => 'Teacher-in-Charge',
+                    'member_id' => null,
+                    'department_ids' => [],
+                    'must_change_password' => false,
+                ];
+            } elseif ($user['role'] === 'admin') {
+                $actor = [
+                    'committee_id' => $committeeId,
+                    'is_owner' => false,
+                    'is_admin' => true,
+                    'kind' => 'organizer',
+                    'rank' => 'admin',
+                    'position_title' => 'Super-Admin Audit',
+                    'member_id' => null,
+                    'department_ids' => [],
+                    'must_change_password' => false,
+                ];
+            } else {
+                return null;
+            }
+        } else {
+            if ($matchedStudentMember === null) {
+                return null;
+            }
+            $actor = [
+                'committee_id' => $committeeId,
+                'is_owner' => false,
+                'is_admin' => false,
+                'kind' => 'student',
+                'rank' => $matchedStudentMember['rank'],
+                'position_title' => $matchedStudentMember['position_title'],
+                'member_id' => $matchedStudentMember['id'],
+                'department_ids' => array_map('strtolower', $matchedStudentMember['department_ids']),
+                'must_change_password' => $matchedStudentMember['must_change_password'],
+            ];
+        }
     }
 
     usort($members, static function (array $a, array $b): int {
@@ -409,39 +525,37 @@ function unitik_hydrate_committee(
     $invitableRanks = unitik_invitable_ranks($actor);
     $pendingInvites = [];
     if (count($invitableRanks) > 0) {
-        $iStmt = $pdo->prepare(
-            'SELECT id, email, rank, position_title, department_ids, expires_at, created_at
-             FROM committee_invites
-             WHERE committee_id = :committee_id
-               AND accepted_at IS NULL
-               AND revoked_at IS NULL
-               AND expires_at > CURRENT_TIMESTAMP
-             ORDER BY created_at DESC'
-        );
-        $iStmt->execute(['committee_id' => $committeeId]);
-        foreach ($iStmt->fetchAll() as $iRow) {
-            if (!is_array($iRow)) {
-                continue;
-            }
-            $deptIdsRaw = json_decode((string) ($iRow['department_ids'] ?? '[]'), true);
-            $deptIds = is_array($deptIdsRaw) ? array_values(array_map('strval', $deptIdsRaw)) : [];
-
-            if (empty($actor['is_owner']) && ($actor['rank'] === 'vcp' || $actor['rank'] === 'head')) {
-                $overlap = array_intersect($deptIds, $actor['department_ids']);
-                if (count($overlap) === 0) {
+        $invitesRaw = json_decode((string) ($cRow['invites_json'] ?? '[]'), true);
+        if (is_array($invitesRaw)) {
+            foreach ($invitesRaw as $iRow) {
+                if (!is_array($iRow)) {
                     continue;
                 }
-            }
+                $rawDeptField = $iRow['department_ids'] ?? [];
+                if (is_string($rawDeptField)) {
+                    $rawDeptField = json_decode($rawDeptField, true);
+                }
+                $deptIds = is_array($rawDeptField) ? array_values(array_map('strval', $rawDeptField)) : [];
 
-            $pendingInvites[] = [
-                'id' => (string) $iRow['id'],
-                'email' => (string) $iRow['email'],
-                'rank' => (string) $iRow['rank'],
-                'position_title' => $iRow['position_title'] !== null ? (string) $iRow['position_title'] : null,
-                'department_ids' => $deptIds,
-                'expires_at' => (string) $iRow['expires_at'],
-                'created_at' => (string) $iRow['created_at'],
-            ];
+                if (empty($actor['is_owner']) && ($actor['rank'] === 'vcp' || $actor['rank'] === 'head')) {
+                    $overlap = array_intersect(array_map('strtolower', $deptIds), $actor['department_ids']);
+                    if (count($overlap) === 0) {
+                        continue;
+                    }
+                }
+
+                $pendingInvites[] = [
+                    'id' => (string) $iRow['id'],
+                    'email' => (string) $iRow['email'],
+                    'rank' => (string) $iRow['rank'],
+                    'position_title' => isset($iRow['position_title']) && $iRow['position_title'] !== null
+                        ? (string) $iRow['position_title']
+                        : null,
+                    'department_ids' => $deptIds,
+                    'expires_at' => (string) $iRow['expires_at'],
+                    'created_at' => (string) $iRow['created_at'],
+                ];
+            }
         }
     }
 

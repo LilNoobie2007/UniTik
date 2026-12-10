@@ -284,16 +284,19 @@ try {
         $memberId = (string) $memRow['id'];
     }
 
+    // Batched multi-row insert for all assigned departments
     if (count($cleanDeptIds) > 0) {
-        $insMd = $pdo->prepare(
-            'INSERT INTO committee_member_departments (member_id, department_id) VALUES (:member_id, :department_id)'
-        );
+        $tuples = [];
+        $params = [];
         foreach ($cleanDeptIds as $deptId) {
-            $insMd->execute([
-                'member_id' => $memberId,
-                'department_id' => $deptId,
-            ]);
+            $tuples[] = '(?, ?)';
+            $params[] = $memberId;
+            $params[] = $deptId;
         }
+        $insMd = $pdo->prepare(
+            'INSERT INTO committee_member_departments (member_id, department_id) VALUES ' . implode(', ', $tuples)
+        );
+        $insMd->execute($params);
     }
 
     $pdo->commit();

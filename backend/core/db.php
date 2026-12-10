@@ -4,9 +4,43 @@ declare(strict_types=1);
 /**
  * UniTik Core Database Connection Module
  *
- * Establishes a persistent PDO connection to the Supabase PostgreSQL pooler (port 6543)
- * so Apache workers reuse warm TLS sockets across requests.
+ * Establishes a persistent PDO connection to Supabase PostgreSQL using credentials
+ * loaded from server environment variables or the root .env file.
  */
+
+function unitik_db_env(string $key, string $default = ''): string
+{
+    static $dotenv = null;
+
+    $direct = $_ENV[$key] ?? getenv($key);
+    if (is_string($direct) && trim($direct) !== '') {
+        return trim($direct);
+    }
+
+    if ($dotenv === null) {
+        $dotenv = [];
+        $envPath = dirname(__DIR__, 2) . '/.env';
+        if (is_file($envPath) && is_readable($envPath)) {
+            $lines = file($envPath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            if (is_array($lines)) {
+                foreach ($lines as $line) {
+                    $trimmed = trim($line);
+                    if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_contains($trimmed, '=')) {
+                        continue;
+                    }
+                    [$k, $v] = explode('=', $trimmed, 2);
+                    $k = trim($k);
+                    $v = trim(trim($v), "\"'");
+                    if ($k !== '') {
+                        $dotenv[$k] = $v;
+                    }
+                }
+            }
+        }
+    }
+
+    return isset($dotenv[$key]) && $dotenv[$key] !== '' ? $dotenv[$key] : $default;
+}
 
 function db(): PDO
 {
@@ -16,16 +50,23 @@ function db(): PDO
         return $pdo;
     }
 
-    $dsn = 'pgsql:host=aws-0-ap-southeast-1.pooler.supabase.com;port=6543;dbname=postgres;sslmode=require';
-    $user = 'postgres.eadjhibjwolfhunrtljs';
-    $password = 'Unitik@9901';
+    $cfg = unitik_db_config();
+    $dsn = sprintf(
+        'pgsql:host=%s;port=%d;dbname=%s;sslmode=%s',
+        $cfg['host'],
+        $cfg['port'],
+        $cfg['dbname'],
+        $cfg['sslmode']
+    );
+
+    $usePooler = $cfg['port'] === 6543 || str_contains($cfg['host'], 'pooler.supabase.com');
 
     try {
-        $pdo = new PDO($dsn, $user, $password, [
+        $pdo = new PDO($dsn, $cfg['user'], $cfg['password'], [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => true, // required for port 6543 transaction pooler
-            PDO::ATTR_PERSISTENT => true,       // reuse warm TLS socket across XAMPP requests
+            PDO::ATTR_EMULATE_PREPARES => $usePooler,
+            PDO::ATTR_PERSISTENT => true,
             PDO::ATTR_TIMEOUT => 5,
         ]);
 
@@ -45,42 +86,42 @@ function db(): PDO
 }
 
 /**
- * Resolves database configuration from environment variables when deployed.
+ * Resolves database configuration from SUPABASE_DB_URL / DATABASE_URL or discrete vars.
  *
  * @return array{host: string, port: int, dbname: string, user: string, password: string, sslmode: string}
  */
 function unitik_db_config(): array
 {
-    $url = getenv('SUPABASE_DB_URL');
-    if (!is_string($url) || $url === '') {
-        $url = getenv('DATABASE_URL');
+    $url = unitik_db_env('SUPABASE_DB_URL');
+    if ($url === '') {
+        $url = unitik_db_env('DATABASE_URL');
     }
 
-    if (is_string($url) && $url !== '') {
+    if ($url !== '') {
         return unitik_config_from_url($url);
     }
 
-    $host = getenv('SUPABASE_DB_HOST');
-    $user = getenv('SUPABASE_DB_USER');
-    $password = getenv('SUPABASE_DB_PASSWORD');
+    $host = unitik_db_env('SUPABASE_DB_HOST');
+    $user = unitik_db_env('SUPABASE_DB_USER');
+    $password = unitik_db_env('SUPABASE_DB_PASSWORD');
 
-    if (!is_string($host) || $host === '' || !is_string($user) || $user === '') {
+    if ($host === '' || $user === '') {
         throw new RuntimeException(
-            'Database is not configured. Set SUPABASE_DB_URL or SUPABASE_DB_HOST, SUPABASE_DB_USER, and SUPABASE_DB_PASSWORD.'
+            'Database is not configured. Set SUPABASE_DB_URL in .env or SUPABASE_DB_HOST, SUPABASE_DB_USER, and SUPABASE_DB_PASSWORD.'
         );
     }
 
-    $port = getenv('SUPABASE_DB_PORT');
-    $name = getenv('SUPABASE_DB_NAME');
-    $ssl = getenv('SUPABASE_DB_SSLMODE');
+    $port = unitik_db_env('SUPABASE_DB_PORT');
+    $name = unitik_db_env('SUPABASE_DB_NAME', 'postgres');
+    $ssl = unitik_db_env('SUPABASE_DB_SSLMODE');
 
     return [
         'host' => $host,
-        'port' => (is_string($port) && ctype_digit($port)) ? (int) $port : 5432,
-        'dbname' => (is_string($name) && $name !== '') ? $name : 'postgres',
+        'port' => ($port !== '' && ctype_digit($port)) ? (int) $port : 6543,
+        'dbname' => $name !== '' ? $name : 'postgres',
         'user' => $user,
-        'password' => is_string($password) ? $password : '',
-        'sslmode' => unitik_sslmode($host, is_string($ssl) ? $ssl : null),
+        'password' => $password,
+        'sslmode' => unitik_sslmode($host, $ssl !== '' ? $ssl : null),
     ];
 }
 
