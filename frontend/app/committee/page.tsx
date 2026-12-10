@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Building2,
+  CalendarClock,
   Check,
   CheckCircle2,
   Copy,
@@ -24,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { CommitteeDiagram } from "../../components/CommitteeDiagram";
+import { DepartmentSchedulesPanel } from "../../components/DepartmentSchedulesPanel";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -103,7 +105,7 @@ type ShareCredentials = {
   loginUrl: string;
 };
 
-type DeskTab = "org" | "roster" | "departments";
+type DeskTab = "org" | "schedules" | "roster" | "departments";
 type OrgViewMode = "diagram" | "cards";
 
 const PRESET_16_DEPARTMENTS = [
@@ -1029,6 +1031,18 @@ export default function CommitteePage() {
                   <button
                     type="button"
                     role="tab"
+                    aria-selected={activeTab === "schedules"}
+                    onClick={() => setActiveTab("schedules")}
+                    className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
+                      activeTab === "schedules" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Schedules
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
                     aria-selected={activeTab === "roster"}
                     onClick={() => setActiveTab("roster")}
                     className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
@@ -1237,7 +1251,17 @@ export default function CommitteePage() {
                 )
               ) : null}
 
-              {/* TAB 2: ROSTER & ONBOARDING (Clean — Live Online/Offline lives in Dependency Graph) */}
+              {/* TAB 2: DEPARTMENT SCHEDULES & GEOFENCED ATTENDANCE */}
+              {activeTab === "schedules" ? (
+                <DepartmentSchedulesPanel
+                  committeeId={activeCommittee.id}
+                  departments={activeCommittee.departments}
+                  members={activeCommittee.members}
+                  onActivity={notifyOtherTabs}
+                />
+              ) : null}
+
+              {/* TAB 3: ROSTER & ONBOARDING */}
               {activeTab === "roster" ? (
                 <div className="space-y-8">
                   {activeCommittee.my_role.invitable_ranks.length > 0 ? (
@@ -1558,7 +1582,7 @@ export default function CommitteePage() {
                 </div>
               ) : null}
 
-              {/* TAB 3: DEPARTMENTS */}
+              {/* TAB 4: DEPARTMENTS */}
               {activeTab === "departments" ? (
                 <div className="space-y-6">
                   {activeCommittee.my_role.can_manage_departments ? (
