@@ -43,6 +43,24 @@ function unitik_env(string $key, string $default = ''): string
     return isset($dotenv[$key]) && $dotenv[$key] !== '' ? $dotenv[$key] : $default;
 }
 
+/**
+ * Resolves the frontend base URL (localhost:3000 during dev, HTTPS origin once deployed).
+ */
+function unitik_app_url(): string
+{
+    $configured = unitik_env('UNITIK_APP_URL');
+    if ($configured !== '') {
+        return rtrim($configured, '/');
+    }
+
+    $origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+    if (is_string($origin) && preg_match('#^https?://[a-zA-Z0-9.-]+(?::\d+)?$#', trim($origin)) === 1) {
+        return rtrim(trim($origin), '/');
+    }
+
+    return 'http://localhost:3000';
+}
+
 function unitik_smtp_configured(): bool
 {
     $host = unitik_env('SMTP_HOST');
@@ -57,10 +75,11 @@ function unitik_smtp_configured(): bool
 }
 
 /**
- * Sends a transactional HTML + plain-text email via PHPMailer SMTP.
+ * Sends a transactional HTML + plain-text email via PHPMailer SMTP when configured.
+ * Silently skips delivery when SMTP is unconfigured so local/offline flows never fail.
  *
  * @param list<array{data: string, cid: string, filename: string, mime: string}> $embeddedImages
- * @return array{ok: bool, error: ?string}
+ * @return array{ok: bool, skipped?: bool, error: ?string}
  */
 function unitik_send_mail(
     string $toEmail,
@@ -71,7 +90,10 @@ function unitik_send_mail(
     array $embeddedImages = []
 ): array {
     if (!unitik_smtp_configured()) {
-        return ['ok' => false, 'error' => 'SMTP credentials are not configured in .env.'];
+        if (strtolower(unitik_env('UNITIK_MAIL_LOG', 'false')) === 'true') {
+            error_log('[UniTik Mail Skipped] To: ' . $toEmail . ' | Subject: ' . $subject);
+        }
+        return ['ok' => false, 'skipped' => true, 'error' => null];
     }
 
     $host = unitik_env('SMTP_HOST', 'smtp.gmail.com');
@@ -91,7 +113,7 @@ function unitik_send_mail(
         $mail->Username = $username;
         $mail->Password = $password;
         $mail->Port = $port > 0 ? $port : 587;
-        $mail->Timeout = 10;
+        $mail->Timeout = 8;
         $mail->CharSet = 'UTF-8';
 
         if ($secure === 'ssl' || $port === 465) {
@@ -119,10 +141,10 @@ function unitik_send_mail(
         $mail->AltBody = $textBody;
 
         $mail->send();
-        return ['ok' => true, 'error' => null];
+        return ['ok' => true, 'skipped' => false, 'error' => null];
     } catch (MailerException $e) {
-        return ['ok' => false, 'error' => 'Mail delivery failed: ' . $e->getMessage()];
+        return ['ok' => false, 'skipped' => false, 'error' => 'Mail skipped: ' . $e->getMessage()];
     } catch (Throwable $e) {
-        return ['ok' => false, 'error' => 'Mail delivery error: ' . $e->getMessage()];
+        return ['ok' => false, 'skipped' => false, 'error' => 'Mail skipped: ' . $e->getMessage()];
     }
 }

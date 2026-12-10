@@ -9,8 +9,14 @@ unitik_require_method('POST');
 $committeeId = isset($body['committee_id']) && is_string($body['committee_id'])
     ? strtolower(trim($body['committee_id']))
     : '';
+$fullName = isset($body['full_name']) && is_string($body['full_name'])
+    ? trim($body['full_name'])
+    : '';
 $email = isset($body['email']) && is_string($body['email'])
     ? strtolower(trim($body['email']))
+    : '';
+$rawRoll = isset($body['roll_number']) && is_string($body['roll_number'])
+    ? strtoupper(trim($body['roll_number']))
     : '';
 $rank = isset($body['rank']) && is_string($body['rank'])
     ? strtolower(trim($body['rank']))
@@ -25,8 +31,14 @@ $rawDeptIds = isset($body['department_ids']) && is_array($body['department_ids']
 if (!unitik_is_uuid($committeeId)) {
     unitik_json(400, ['ok' => false, 'error' => 'A valid committee_id is required.']);
 }
+if ($fullName === '' || strlen($fullName) < 2 || strlen($fullName) > 100) {
+    unitik_json(400, ['ok' => false, 'error' => 'Member full name (2–100 characters) is required.']);
+}
 if ($email === '' || strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-    unitik_json(400, ['ok' => false, 'error' => 'A valid invitee email is required.']);
+    unitik_json(400, ['ok' => false, 'error' => 'A valid member email is required.']);
+}
+if ($rawRoll !== '' && preg_match('/^[A-Z0-9][A-Z0-9\/_-]{1,49}$/', $rawRoll) !== 1) {
+    unitik_json(400, ['ok' => false, 'error' => 'Roll number must be 2–50 letters/numbers (or leave blank for member to fill on first login).']);
 }
 if (strlen($positionTitle) > 100) {
     unitik_json(400, ['ok' => false, 'error' => 'Position title must be 100 characters or fewer.']);
@@ -47,16 +59,16 @@ try {
     $validDeptIds = unitik_verify_committee_departments($pdo, $committeeId, $rawDeptIds);
     $perm = unitik_validate_invite_permission($actor, $rank, $validDeptIds);
     if (!$perm['ok']) {
-        unitik_json(403, ['ok' => false, 'error' => $perm['error'] ?? 'Not permitted to send this invite.']);
+        unitik_json(403, ['ok' => false, 'error' => $perm['error'] ?? 'Not permitted to add this member.']);
     }
 
-    // Prevent email collision with an Organizer/Teacher account
+    // Prevent email collision with a Teacher-in-Charge / Organizer account
     $orgCheck = $pdo->prepare('SELECT id FROM organizers WHERE lower(email) = :email LIMIT 1');
     $orgCheck->execute(['email' => $email]);
     if ($orgCheck->fetch() !== false) {
         unitik_json(409, [
             'ok' => false,
-            'error' => 'That email belongs to a Teacher-in-Charge account. Invite a student email instead.',
+            'error' => 'That email belongs to a Teacher-in-Charge account. Use a student email instead.',
         ]);
     }
 
@@ -81,50 +93,171 @@ try {
         }
     }
 
-    $rawToken = bin2hex(random_bytes(24));
-    $tokenHash = unitik_hash_invite_token($rawToken);
     $normalizedTitle = $positionTitle !== '' ? $positionTitle : null;
+    $rollOrNull = $rawRoll !== '' ? $rawRoll : null;
 
     $pdo->beginTransaction();
 
-    // Revoke any earlier pending invite for the same email in this committee
-    $revokeOld = $pdo->prepare(
+    $sStmt = $pdo->prepare(
+        'SELECT id, full_name, roll_number, must_change_password
+         FROM students
+         WHERE lower(email) = :email
+         LIMIT 1
+         FOR UPDATE'
+    );
+    $sStmt->execute(['email' => $email]);
+    $existingStudent = $sStmt->fetch();
+
+    if ($rollOrNull !== null) {
+        $dupRoll = $pdo->prepare(
+            'SELECT id FROM students WHERE upper(roll_number) = :roll AND lower(email) <> :email LIMIT 1'
+        );
+        $dupRoll->execute([
+            'roll' => $rollOrNull,
+            'email' => $email,
+        ]);
+        if ($dupRoll->fetch() !== false) {
+            $pdo->rollBack();
+            unitik_json(409, ['ok' => false, 'error' => 'That roll number is already registered to another student.']);
+        }
+    }
+
+    $studentId = '';
+    $resolvedName = $fullName;
+    $accountCreated = false;
+    $tempPassword = null;
+
+    if ($existingStudent === false) {
+        $tempPassword = unitik_generate_temp_password($fullName, $email);
+        $insStudent = $pdo->prepare(
+            'INSERT INTO students (
+                id, full_name, email, roll_number, password_hash, is_verified, must_change_password, created_at
+             )
+             VALUES (
+                gen_random_uuid(), :full_name, :email, :roll_number, :password_hash, TRUE, TRUE, CURRENT_TIMESTAMP
+             )
+             RETURNING id'
+        );
+        $insStudent->execute([
+            'full_name' => $fullName,
+            'email' => $email,
+            'roll_number' => $rollOrNull,
+            'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT),
+        ]);
+        $createdRow = $insStudent->fetch();
+        if (!is_array($createdRow) || !isset($createdRow['id'])) {
+            $pdo->rollBack();
+            unitik_json(500, ['ok' => false, 'error' => 'Pre-seeded student account could not be created.']);
+        }
+        $studentId = (string) $createdRow['id'];
+        $accountCreated = true;
+    } else {
+        $studentId = (string) $existingStudent['id'];
+        $resolvedName = (string) $existingStudent['full_name'];
+        $stillPendingOnboarding = unitik_to_bool($existingStudent['must_change_password'] ?? false);
+
+        if ($stillPendingOnboarding) {
+            // Re-issue a fresh temporary password if they haven't completed first login yet
+            $tempPassword = unitik_generate_temp_password($resolvedName, $email);
+            $updStudent = $pdo->prepare(
+                'UPDATE students
+                 SET password_hash = :password_hash,
+                     roll_number = COALESCE(roll_number, :roll_number),
+                     is_verified = TRUE
+                 WHERE id = :id'
+            );
+            $updStudent->execute([
+                'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT),
+                'roll_number' => $rollOrNull,
+                'id' => $studentId,
+            ]);
+        } elseif ($rollOrNull !== null && ($existingStudent['roll_number'] === null || $existingStudent['roll_number'] === '')) {
+            $updRoll = $pdo->prepare('UPDATE students SET roll_number = :roll_number WHERE id = :id');
+            $updRoll->execute([
+                'roll_number' => $rollOrNull,
+                'id' => $studentId,
+            ]);
+        }
+    }
+
+    // Upsert active membership in committee_members
+    $mCheck = $pdo->prepare(
+        'SELECT id, status FROM committee_members WHERE committee_id = :committee_id AND student_id = :student_id LIMIT 1 FOR UPDATE'
+    );
+    $mCheck->execute([
+        'committee_id' => $committeeId,
+        'student_id' => $studentId,
+    ]);
+    $existingMember = $mCheck->fetch();
+
+    $memberId = '';
+    if (is_array($existingMember) && isset($existingMember['id'])) {
+        $memberId = (string) $existingMember['id'];
+        $updMem = $pdo->prepare(
+            "UPDATE committee_members
+             SET rank = :rank,
+                 position_title = :position_title,
+                 status = 'active',
+                 joined_at = CASE WHEN status = 'active' THEN joined_at ELSE CURRENT_TIMESTAMP END
+             WHERE id = :id"
+        );
+        $updMem->execute([
+            'rank' => $rank,
+            'position_title' => $normalizedTitle,
+            'id' => $memberId,
+        ]);
+
+        $delDepts = $pdo->prepare('DELETE FROM committee_member_departments WHERE member_id = :member_id');
+        $delDepts->execute(['member_id' => $memberId]);
+    } else {
+        $insMem = $pdo->prepare(
+            "INSERT INTO committee_members (id, committee_id, student_id, rank, position_title, status, joined_at)
+             VALUES (gen_random_uuid(), :committee_id, :student_id, :rank, :position_title, 'active', CURRENT_TIMESTAMP)
+             RETURNING id"
+        );
+        $insMem->execute([
+            'committee_id' => $committeeId,
+            'student_id' => $studentId,
+            'rank' => $rank,
+            'position_title' => $normalizedTitle,
+        ]);
+        $memRow = $insMem->fetch();
+        if (!is_array($memRow) || !isset($memRow['id'])) {
+            $pdo->rollBack();
+            unitik_json(500, ['ok' => false, 'error' => 'Committee membership could not be saved.']);
+        }
+        $memberId = (string) $memRow['id'];
+    }
+
+    if (count($validDeptIds) > 0) {
+        $insMd = $pdo->prepare(
+            'INSERT INTO committee_member_departments (member_id, department_id) VALUES (:member_id, :department_id)'
+        );
+        foreach ($validDeptIds as $deptId) {
+            $insMd->execute([
+                'member_id' => $memberId,
+                'department_id' => $deptId,
+            ]);
+        }
+    }
+
+    // Close out any older unaccepted invite rows for the same email
+    $closeOldInv = $pdo->prepare(
         'UPDATE committee_invites
-         SET revoked_at = CURRENT_TIMESTAMP
+         SET accepted_at = CURRENT_TIMESTAMP
          WHERE committee_id = :committee_id
            AND lower(email) = :email
            AND accepted_at IS NULL
            AND revoked_at IS NULL'
     );
-    $revokeOld->execute([
+    $closeOldInv->execute([
         'committee_id' => $committeeId,
         'email' => $email,
-    ]);
-
-    $ins = $pdo->prepare(
-        "INSERT INTO committee_invites (
-            id, committee_id, email, rank, position_title, department_ids,
-            token_hash, invited_by_kind, invited_by_id, expires_at
-         )
-         VALUES (
-            gen_random_uuid(), :committee_id, :email, :rank, :position_title, CAST(:department_ids AS jsonb),
-            :token_hash, :invited_by_kind, :invited_by_id,
-            CURRENT_TIMESTAMP + INTERVAL '" . UNITIK_INVITE_TTL_DAYS . " days'
-         )
-         RETURNING id"
-    );
-    $ins->execute([
-        'committee_id' => $committeeId,
-        'email' => $email,
-        'rank' => $rank,
-        'position_title' => $normalizedTitle,
-        'department_ids' => json_encode(array_values($validDeptIds)),
-        'token_hash' => $tokenHash,
-        'invited_by_kind' => $actor['kind'],
-        'invited_by_id' => $user['id'],
     ]);
 
     $pdo->commit();
+
+    $loginUrl = unitik_app_url() . '/login?email=' . rawurlencode($email);
 
     $mailResult = unitik_send_committee_invite_email(
         $email,
@@ -134,24 +267,27 @@ try {
         $normalizedTitle,
         $deptNames,
         $user['full_name'],
-        $rawToken
+        $loginUrl,
+        $tempPassword
     );
-
-    $inviteUrl = rtrim(unitik_env('UNITIK_APP_URL', 'http://localhost:3000'), '/')
-        . '/invite?token=' . rawurlencode($rawToken);
 
     unitik_json(201, [
         'ok' => true,
+        'account_created' => $accountCreated,
+        'temp_password' => $tempPassword,
+        'member_name' => $resolvedName,
+        'member_email' => $email,
+        'role_label' => unitik_committee_rank_label($rank, $normalizedTitle),
+        'department_names' => $deptNames,
+        'login_url' => $loginUrl,
         'email_sent' => $mailResult['ok'],
-        'email_error' => $mailResult['error'],
-        'invite_url' => $inviteUrl,
         'committee' => unitik_hydrate_committee($pdo, $committeeId, $user),
     ]);
 } catch (PDOException) {
     if ($pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();
     }
-    unitik_json(500, ['ok' => false, 'error' => 'Invitation could not be created.']);
+    unitik_json(500, ['ok' => false, 'error' => 'Member could not be added to the committee.']);
 } catch (RuntimeException) {
     if ($pdo instanceof PDO && $pdo->inTransaction()) {
         $pdo->rollBack();

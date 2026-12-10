@@ -284,3 +284,13 @@ CREATE INDEX IF NOT EXISTS idx_ticket_entitlements_tier ON public.ticket_entitle
 
 ALTER TABLE public.tickets
     ADD COLUMN IF NOT EXISTS team_name VARCHAR(100);
+
+ALTER TABLE public.students
+    ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;
+
+ALTER TABLE public.students
+    ALTER COLUMN roll_number DROP NOT NULL;
+
+ALTER TABLE public.organizers
+    ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMPTZ;    

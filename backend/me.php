@@ -30,6 +30,12 @@ try {
 
     $committees = [];
     if ($user['role'] === 'organizer' || $user['role'] === 'admin') {
+        $touch = $pdo->prepare(
+            'UPDATE organizers SET last_seen_at = CURRENT_TIMESTAMP WHERE id = :id RETURNING last_seen_at'
+        );
+        $touch->execute(['id' => $user['id']]);
+        $tRow = $touch->fetch();
+
         $stmt = $pdo->prepare(
             "SELECT id, name, academic_year
              FROM committees
@@ -49,8 +55,26 @@ try {
                 'display_role' => 'Teacher-in-Charge',
             ];
         }
+        $user['must_change_password'] = false;
+        $user['last_seen_at'] = is_array($tRow) && isset($tRow['last_seen_at']) ? (string) $tRow['last_seen_at'] : gmdate('c');
+        $user['is_online'] = true;
         $user['can_scan'] = true;
     } else {
+        $touch = $pdo->prepare(
+            'UPDATE students
+             SET last_seen_at = CURRENT_TIMESTAMP
+             WHERE id = :id
+             RETURNING must_change_password, last_seen_at, roll_number, is_verified'
+        );
+        $touch->execute(['id' => $user['id']]);
+        $sRow = $touch->fetch();
+
+        $mustChange = is_array($sRow) ? unitik_to_bool($sRow['must_change_password'] ?? false) : false;
+        if (is_array($sRow)) {
+            $user['roll_number'] = $sRow['roll_number'] !== null ? (string) $sRow['roll_number'] : null;
+            $user['is_verified'] = unitik_to_bool($sRow['is_verified'] ?? false);
+        }
+
         $stmt = $pdo->prepare(
             "SELECT c.id, c.name, c.academic_year, cm.rank, cm.position_title
              FROM committee_members cm
@@ -75,7 +99,11 @@ try {
                 'display_role' => unitik_me_rank_label($rank, $title),
             ];
         }
-        $user['can_scan'] = count($committees) > 0;
+
+        $user['must_change_password'] = $mustChange;
+        $user['last_seen_at'] = is_array($sRow) && isset($sRow['last_seen_at']) ? (string) $sRow['last_seen_at'] : gmdate('c');
+        $user['is_online'] = true;
+        $user['can_scan'] = count($committees) > 0 && !$mustChange;
     }
 
     $user['committees'] = $committees;

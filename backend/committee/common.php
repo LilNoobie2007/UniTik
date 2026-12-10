@@ -7,6 +7,7 @@ require_once __DIR__ . '/../core/mailer.php';
 
 const UNITIK_COMMITTEE_RANKS = ['chairperson', 'director', 'vcp', 'head', 'member'];
 const UNITIK_INVITE_TTL_DAYS = 7;
+const UNITIK_ONLINE_WINDOW_SECONDS = 180;
 
 function unitik_valid_committee_rank(string $rank): bool
 {
@@ -50,6 +51,35 @@ function unitik_hash_invite_token(string $rawToken): string
 }
 
 /**
+ * Generates an easy-to-share temporary password with a symbol (e.g. Kevi@4829).
+ */
+function unitik_generate_temp_password(string $fullName, string $email): string
+{
+    $letters = preg_replace('/[^a-zA-Z]/', '', $fullName) ?? '';
+    if (strlen($letters) < 4) {
+        $localPart = explode('@', $email)[0] ?? 'user';
+        $letters .= preg_replace('/[^a-zA-Z]/', '', $localPart) ?? '';
+    }
+    $letters = str_pad($letters, 4, 'x');
+    $prefix = ucfirst(strtolower(substr($letters, 0, 4)));
+    $digits = (string) random_int(1000, 9999);
+
+    return $prefix . '@' . $digits;
+}
+
+function unitik_is_recent_online(?string $lastSeenAt): bool
+{
+    if ($lastSeenAt === null || trim($lastSeenAt) === '') {
+        return false;
+    }
+    $ts = strtotime($lastSeenAt);
+    if ($ts === false) {
+        return false;
+    }
+    return (time() - $ts) <= UNITIK_ONLINE_WINDOW_SECONDS;
+}
+
+/**
  * Resolves the signed-in user's authority inside a specific committee.
  *
  * @param array<string, mixed> $user
@@ -61,7 +91,8 @@ function unitik_hash_invite_token(string $rawToken): string
  *   rank: string,
  *   position_title: ?string,
  *   member_id: ?string,
- *   department_ids: list<string>
+ *   department_ids: list<string>,
+ *   must_change_password: bool
  * }|null
  */
 function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?array
@@ -87,6 +118,7 @@ function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?ar
                 'position_title' => 'Teacher-in-Charge',
                 'member_id' => null,
                 'department_ids' => [],
+                'must_change_password' => false,
             ];
         }
         if ($user['role'] === 'admin') {
@@ -99,17 +131,19 @@ function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?ar
                 'position_title' => 'Super-Admin Audit',
                 'member_id' => null,
                 'department_ids' => [],
+                'must_change_password' => false,
             ];
         }
         return null;
     }
 
     $mStmt = $pdo->prepare(
-        "SELECT id, rank, position_title
-         FROM committee_members
-         WHERE committee_id = :committee_id
-           AND student_id = :student_id
-           AND status = 'active'
+        "SELECT cm.id, cm.rank, cm.position_title, s.must_change_password
+         FROM committee_members cm
+         JOIN students s ON s.id = cm.student_id
+         WHERE cm.committee_id = :committee_id
+           AND cm.student_id = :student_id
+           AND cm.status = 'active'
          LIMIT 1"
     );
     $mStmt->execute([
@@ -143,17 +177,22 @@ function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?ar
             : null,
         'member_id' => (string) $member['id'],
         'department_ids' => $deptIds,
+        'must_change_password' => unitik_to_bool($member['must_change_password'] ?? false),
     ];
 }
 
 /**
- * Returns which ranks an actor is permitted to invite.
+ * Returns which ranks an actor is permitted to add/invite.
  *
  * @param array<string, mixed> $actor
  * @return list<string>
  */
 function unitik_invitable_ranks(array $actor): array
 {
+    if (!empty($actor['must_change_password'])) {
+        return [];
+    }
+
     if (!empty($actor['is_owner'])) {
         return ['chairperson', 'director', 'vcp', 'head', 'member'];
     }
@@ -182,7 +221,7 @@ function unitik_validate_invite_permission(array $actor, string $targetRank, arr
     if (!in_array($targetRank, $allowedRanks, true)) {
         return [
             'ok' => false,
-            'error' => 'Your position cannot invite a ' . unitik_committee_rank_label($targetRank) . '.',
+            'error' => 'Your position cannot add a ' . unitik_committee_rank_label($targetRank) . '.',
         ];
     }
 
@@ -201,13 +240,12 @@ function unitik_validate_invite_permission(array $actor, string $targetRank, arr
         return ['ok' => false, 'error' => 'Select exactly one department for a Head or Member.'];
     }
 
-    // VCPs and Heads can only invite inside their own assigned departments
     $actorRank = (string) ($actor['rank'] ?? '');
     if (empty($actor['is_owner']) && ($actorRank === 'vcp' || $actorRank === 'head')) {
         $ownedDepts = $actor['department_ids'] ?? [];
         foreach ($targetDeptIds as $deptId) {
             if (!in_array($deptId, $ownedDepts, true)) {
-                return ['ok' => false, 'error' => 'You can only invite people into departments assigned to you.'];
+                return ['ok' => false, 'error' => 'You can only add people into departments assigned to you.'];
             }
         }
     }
@@ -261,7 +299,8 @@ function unitik_verify_committee_departments(PDO $pdo, string $committeeId, arra
 }
 
 /**
- * Hydrates a single committee with departments, active roster, pending invites, and actor capabilities.
+ * Hydrates a single committee with departments, active roster (including onboarding & live presence),
+ * pending invites, and actor capabilities.
  *
  * @param array<string, mixed> $user
  * @return array<string, mixed>|null
@@ -309,7 +348,8 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
 
     $mStmt = $pdo->prepare(
         "SELECT cm.id, cm.student_id, cm.rank, cm.position_title, cm.joined_at,
-                s.full_name, s.email, s.roll_number, s.is_verified
+                s.full_name, s.email, s.roll_number, s.is_verified,
+                s.must_change_password, s.last_seen_at
          FROM committee_members cm
          JOIN students s ON s.id = cm.student_id
          WHERE cm.committee_id = :committee_id AND cm.status = 'active'
@@ -351,6 +391,11 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
         $mid = (string) $mRow['id'];
         $rank = (string) $mRow['rank'];
         $title = $mRow['position_title'] !== null ? (string) $mRow['position_title'] : null;
+        $mustChange = unitik_to_bool($mRow['must_change_password'] ?? false);
+        $lastSeen = isset($mRow['last_seen_at']) && $mRow['last_seen_at'] !== null
+            ? (string) $mRow['last_seen_at']
+            : null;
+
         $members[] = [
             'id' => $mid,
             'student_id' => (string) $mRow['student_id'],
@@ -358,6 +403,10 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
             'email' => (string) $mRow['email'],
             'roll_number' => $mRow['roll_number'] !== null ? (string) $mRow['roll_number'] : null,
             'is_verified' => unitik_to_bool($mRow['is_verified'] ?? false),
+            'must_change_password' => $mustChange,
+            'onboarding_status' => $mustChange ? 'pending' : 'onboarded',
+            'last_seen_at' => $lastSeen,
+            'is_online' => unitik_is_recent_online($lastSeen),
             'rank' => $rank,
             'position_title' => $title,
             'display_role' => unitik_committee_rank_label($rank, $title),
@@ -391,7 +440,6 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
             $deptIdsRaw = json_decode((string) ($iRow['department_ids'] ?? '[]'), true);
             $deptIds = is_array($deptIdsRaw) ? array_values(array_map('strval', $deptIdsRaw)) : [];
 
-            // VCPs and Heads only view pending invites within their assigned departments
             if (empty($actor['is_owner']) && ($actor['rank'] === 'vcp' || $actor['rank'] === 'head')) {
                 $overlap = array_intersect($deptIds, $actor['department_ids']);
                 if (count($overlap) === 0) {
@@ -438,10 +486,10 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
 }
 
 /**
- * Dispatches an Editorial Committee Invite email with a single-use 7-day onboarding link.
+ * Optional transactional email notification when a pre-seeded committee account is created.
  *
  * @param list<string> $departmentNames
- * @return array{ok: bool, error: ?string}
+ * @return array{ok: bool, skipped?: bool, error: ?string}
  */
 function unitik_send_committee_invite_email(
     string $toEmail,
@@ -451,10 +499,13 @@ function unitik_send_committee_invite_email(
     ?string $positionTitle,
     array $departmentNames,
     string $inviterName,
-    string $rawToken
+    string $loginUrl,
+    ?string $tempPassword = null
 ): array {
-    $appUrl = rtrim(unitik_env('UNITIK_APP_URL', 'http://localhost:3000'), '/');
-    $inviteLink = $appUrl . '/invite?token=' . rawurlencode($rawToken);
+    if (!unitik_smtp_configured()) {
+        return ['ok' => false, 'skipped' => true, 'error' => null];
+    }
+
     $roleLabel = unitik_committee_rank_label($rank, $positionTitle);
     $deptSummary = count($departmentNames) > 0 ? implode(', ', $departmentNames) : 'Committee-Wide';
 
@@ -463,21 +514,25 @@ function unitik_send_committee_invite_email(
     $escRole = htmlspecialchars($roleLabel, ENT_QUOTES, 'UTF-8');
     $escDepts = htmlspecialchars($deptSummary, ENT_QUOTES, 'UTF-8');
     $escInviter = htmlspecialchars($inviterName, ENT_QUOTES, 'UTF-8');
-    $escLink = htmlspecialchars($inviteLink, ENT_QUOTES, 'UTF-8');
-    $days = UNITIK_INVITE_TTL_DAYS;
+    $escLink = htmlspecialchars($loginUrl, ENT_QUOTES, 'UTF-8');
+    $passBlock = $tempPassword !== null
+        ? '<p style="margin:0 0 18px 0;font-family:monospace;font-size:13px;background:#F6F4EF;padding:10px 14px;border:1px solid #111111;"><strong>Temporary Password:</strong> '
+            . htmlspecialchars($tempPassword, ENT_QUOTES, 'UTF-8')
+            . '</p>'
+        : '';
 
     $htmlBody = <<<HTML
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>UniTik Committee Invitation · {$escCommittee}</title>
+  <title>UniTik Committee Access · {$escCommittee}</title>
 </head>
 <body style="margin:0;padding:24px;background-color:#F6F4EF;color:#111111;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background-color:#FFFFFF;border:2px solid #111111;">
     <tr>
       <td style="background-color:#111111;color:#F6F4EF;padding:16px 24px;font-family:monospace;font-size:12px;letter-spacing:2px;text-transform:uppercase;">
-        UNITIK COMMITTEE OS &nbsp;·&nbsp; <span style="color:#E63B19;font-weight:bold;">INVITATION</span>
+        UNITIK COMMITTEE OS &nbsp;·&nbsp; <span style="color:#E63B19;font-weight:bold;">ACCESS READY</span>
       </td>
     </tr>
     <tr>
@@ -486,20 +541,18 @@ function unitik_send_committee_invite_email(
           {$escYear} &nbsp;·&nbsp; {$escCommittee}
         </p>
         <h1 style="margin:0 0 16px 0;font-size:26px;line-height:1.2;color:#111111;">
-          You've been invited as {$escRole}.
+          You've been added as {$escRole}.
         </h1>
         <p style="margin:0 0 8px 0;font-size:14px;color:#333333;">
-          <strong>Invited By:</strong> {$escInviter}
+          <strong>Added By:</strong> {$escInviter}
         </p>
-        <p style="margin:0 0 22px 0;font-size:14px;color:#333333;">
+        <p style="margin:0 0 18px 0;font-size:14px;color:#333333;">
           <strong>Department Scope:</strong> {$escDepts}
         </p>
+        {$passBlock}
         <a href="{$escLink}" style="display:inline-block;background-color:#E63B19;color:#FFFFFF;text-decoration:none;font-family:monospace;font-size:12px;font-weight:bold;letter-spacing:1.5px;text-transform:uppercase;padding:12px 20px;border:2px solid #111111;">
-          ACCEPT &amp; JOIN COMMITTEE &rarr;
+          SIGN IN TO COMMITTEE DESK &rarr;
         </a>
-        <p style="margin:22px 0 0 0;font-family:monospace;font-size:11px;line-height:1.6;color:#666666;">
-          This single-use invitation expires in {$days} days. If you already have a UniTik student account with this email, your pass will automatically upgrade with this committee role.
-        </p>
       </td>
     </tr>
   </table>
@@ -507,14 +560,15 @@ function unitik_send_committee_invite_email(
 </html>
 HTML;
 
-    $textBody = "UNITIK COMMITTEE INVITATION\n"
+    $textBody = "UNITIK COMMITTEE OS ACCESS\n"
         . "Committee: {$committeeName} ({$academicYear})\n"
         . "Role: {$roleLabel}\n"
         . "Department Scope: {$deptSummary}\n"
-        . "Invited By: {$inviterName}\n"
-        . "Accept Link (valid {$days} days): {$inviteLink}\n";
+        . "Added By: {$inviterName}\n"
+        . ($tempPassword !== null ? "Temporary Password: {$tempPassword}\n" : '')
+        . "Sign In Link: {$loginUrl}\n";
 
-    $subject = "You're invited to {$committeeName} as {$roleLabel} · UniTik";
+    $subject = "Committee Access Ready: {$committeeName} ({$roleLabel}) · UniTik";
 
     return unitik_send_mail($toEmail, $toEmail, $subject, $htmlBody, $textBody);
 }
