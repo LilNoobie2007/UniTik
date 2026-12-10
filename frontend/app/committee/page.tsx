@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Building2,
@@ -9,7 +9,9 @@ import {
   CheckCircle2,
   Copy,
   Crown,
+  FolderTree,
   KeyRound,
+  LayoutGrid,
   Lock,
   Mail,
   Plus,
@@ -21,6 +23,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { CommitteeDiagram } from "../../components/CommitteeDiagram";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -77,6 +80,7 @@ type Committee = {
   organizer_id: string;
   organizer_name: string;
   organizer_email: string;
+  organizer_is_online?: boolean;
   name: string;
   academic_year: string;
   description: string | null;
@@ -100,6 +104,7 @@ type ShareCredentials = {
 };
 
 type DeskTab = "org" | "roster" | "departments";
+type OrgViewMode = "diagram" | "cards";
 
 const PRESET_16_DEPARTMENTS = [
   "Hospitality",
@@ -148,19 +153,12 @@ function formatDate(value: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
-function formatLastSeen(value: string | null | undefined, isOnline?: boolean): string {
-  if (isOnline) return "Active now";
-  if (!value) return "Never signed in";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "Offline";
-  return `Last seen ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
-}
-
 export default function CommitteePage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [committees, setCommittees] = useState<Committee[]>([]);
   const [activeId, setActiveId] = useState("");
   const [activeTab, setActiveTab] = useState<DeskTab>("org");
+  const [orgView, setOrgView] = useState<OrgViewMode>("diagram");
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pageError, setPageError] = useState("");
@@ -190,6 +188,8 @@ export default function CommitteePage() {
   const [inviteBusy, setInviteBusy] = useState(false);
   const [actionBusyId, setActionBusyId] = useState("");
 
+  const inFlightRef = useRef(false);
+  const shareCardRef = useRef<HTMLDivElement | null>(null);
   const mustChangePassword = Boolean(user?.must_change_password);
 
   useEffect(() => {
@@ -197,6 +197,9 @@ export default function CommitteePage() {
   }, []);
 
   const loadCommittees = useCallback(async (silent = false) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+
     if (silent) {
       setRefreshing(true);
     } else {
@@ -213,6 +216,7 @@ export default function CommitteePage() {
     } catch (err) {
       if (!silent) setPageError(failureMessage(err));
     } finally {
+      inFlightRef.current = false;
       if (silent) {
         setRefreshing(false);
       } else {
@@ -221,21 +225,41 @@ export default function CommitteePage() {
     }
   }, []);
 
+  // Initial load
   useEffect(() => {
     if (authStatus === "authenticated" && !mustChangePassword) {
       void loadCommittees(false);
     }
   }, [authStatus, mustChangePassword, loadCommittees]);
 
-  // Periodic background presence sync every 30s while tab is active
+  // Hot-loading: instant sync on tab focus, visibility return, BroadcastChannel, and 6s active poll
   useEffect(() => {
     if (authStatus !== "authenticated" || mustChangePassword) return;
-    const id = window.setInterval(() => {
+
+    const triggerSync = () => {
       if (document.visibilityState === "visible") {
         void loadCommittees(true);
       }
-    }, 30000);
-    return () => window.clearInterval(id);
+    };
+
+    window.addEventListener("focus", triggerSync);
+    document.addEventListener("visibilitychange", triggerSync);
+    const intervalId = window.setInterval(triggerSync, 6000);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("unitik-sync");
+      channel.onmessage = () => {
+        void loadCommittees(true);
+      };
+    }
+
+    return () => {
+      window.removeEventListener("focus", triggerSync);
+      document.removeEventListener("visibilitychange", triggerSync);
+      window.clearInterval(intervalId);
+      channel?.close();
+    };
   }, [authStatus, mustChangePassword, loadCommittees]);
 
   const activeCommittee = useMemo(
@@ -252,8 +276,17 @@ export default function CommitteePage() {
     }
   }, [activeCommittee, inviteRank]);
 
+  function notifyOtherTabs() {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel("unitik-sync");
+      ch.postMessage({ type: "committee-updated", ts: Date.now() });
+      ch.close();
+    }
+  }
+
   function replaceCommittee(updated: Committee) {
     setCommittees((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    notifyOtherTabs();
   }
 
   function copyValue(text: string, tag: "bundle" | "link" | "pass") {
@@ -311,6 +344,7 @@ export default function CommitteePage() {
       setNewDesc("");
       setNewDeptsText("");
       setShowCreateForm(false);
+      notifyOtherTabs();
       setNotice(
         `Committee "${res.committee.name}" created with ${res.committee.departments.length} department(s).`
       );
@@ -436,6 +470,10 @@ export default function CommitteePage() {
           ? `${res.member_name} added as ${res.role_label}. Share their temporary login card below.`
           : `${res.member_name} linked to ${res.role_label} using their existing UniTik pass.`
       );
+
+      window.setTimeout(() => {
+        shareCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 60);
     } catch (err) {
       setPageError(failureMessage(err));
     } finally {
@@ -509,7 +547,6 @@ export default function CommitteePage() {
   const chairpersons = (activeCommittee?.members ?? []).filter((m) => m.rank === "chairperson");
   const directors = (activeCommittee?.members ?? []).filter((m) => m.rank === "director");
   const vcps = (activeCommittee?.members ?? []).filter((m) => m.rank === "vcp");
-  const onlineCount = (activeCommittee?.members ?? []).filter((m) => m.is_online).length;
   const onboardedCount = (activeCommittee?.members ?? []).filter(
     (m) => m.onboarding_status !== "pending" && !m.must_change_password
   ).length;
@@ -573,7 +610,6 @@ export default function CommitteePage() {
         </div>
       ) : null}
 
-      {/* Option A Gate: Pre-seeded member must set strong password + roll number first */}
       {authStatus === "authenticated" && user !== null && mustChangePassword ? (
         <div className="mt-6 max-w-xl border-2 border-accent bg-surface p-8 rounded-card shadow-[4px_4px_0px_var(--accent)]">
           <p className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
@@ -617,15 +653,10 @@ export default function CommitteePage() {
 
             <div className="flex flex-wrap items-center gap-3">
               {activeCommittee ? (
-                <button
-                  type="button"
-                  disabled={refreshing}
-                  onClick={() => void loadCommittees(true)}
-                  className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-surface px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                  Refresh Status
-                </button>
+                <span className="inline-flex h-11 items-center gap-2 rounded-card border border-line bg-surface px-3.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-muted">
+                  <RefreshCw className={`h-3 w-3 text-stamp ${refreshing ? "animate-spin" : ""}`} />
+                  {refreshing ? "Syncing…" : "Live Sync"}
+                </span>
               ) : null}
 
               {isPlanner ? (
@@ -661,9 +692,12 @@ export default function CommitteePage() {
             </div>
           ) : null}
 
-          {/* Shareable Pre-Seeded Login Card (WhatsApp / Direct Copy) */}
+          {/* Shareable Pre-Seeded Login Card (Auto-scrolled into view on member creation) */}
           {shareCard !== null ? (
-            <div className="border-2 border-fg bg-bg rounded-card shadow-[4px_4px_0px_var(--fg)]">
+            <div
+              ref={shareCardRef}
+              className="border-2 border-fg bg-bg rounded-card shadow-[4px_4px_0px_var(--fg)]"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-fg bg-fg px-5 py-3 text-bg">
                 <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em]">
                   <KeyRound className="h-3.5 w-3.5 text-accent" strokeWidth={2} />
@@ -766,7 +800,7 @@ export default function CommitteePage() {
             </div>
           ) : null}
 
-          {/* Teacher-in-Charge: Create New Committee Form */}
+          {/* Create New Committee Form */}
           {showCreateForm && isPlanner ? (
             <form
               onSubmit={handleCreateCommittee}
@@ -896,7 +930,7 @@ export default function CommitteePage() {
             </div>
           ) : (
             <div className="space-y-8">
-              {/* Committee Summary & Live Presence Strip */}
+              {/* Committee Summary Strip */}
               <div className="grid gap-4 border border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)] sm:grid-cols-4">
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
@@ -921,238 +955,253 @@ export default function CommitteePage() {
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                    Departments
+                  </p>
+                  <p className="mt-1 font-mono text-xl font-bold tabular-nums text-fg">
+                    {activeCommittee.departments.length}
+                  </p>
+                </div>
+                <div>
+                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
                     Onboarded
                   </p>
                   <p className="mt-1 font-mono text-xl font-bold tabular-nums text-fg">
                     {onboardedCount} / {activeCommittee.members.length}
                   </p>
                 </div>
-                <div>
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                    Online Now
-                  </p>
-                  <p className="mt-1 inline-flex items-center gap-2 font-mono text-xl font-bold tabular-nums text-stamp">
-                    <span className="h-2.5 w-2.5 rounded-full bg-stamp" />
-                    {onlineCount}
-                  </p>
+              </div>
+
+              {/* Section Tabs + Cards|Diagram Toggle */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Committee sections"
+                  className="inline-flex flex-wrap border border-fg bg-surface p-1 rounded-card"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "org"}
+                    onClick={() => setActiveTab("org")}
+                    className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
+                      activeTab === "org" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    <Crown className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Org Chart
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "roster"}
+                    onClick={() => setActiveTab("roster")}
+                    className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
+                      activeTab === "roster" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Roster &amp; Onboarding ({activeCommittee.members.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === "departments"}
+                    onClick={() => setActiveTab("departments")}
+                    className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
+                      activeTab === "departments" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    <Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Departments ({activeCommittee.departments.length})
+                  </button>
                 </div>
-              </div>
 
-              {/* Section Tabs */}
-              <div
-                role="tablist"
-                aria-label="Committee sections"
-                className="inline-flex flex-wrap border border-fg bg-surface p-1 rounded-card"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "org"}
-                  onClick={() => setActiveTab("org")}
-                  className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
-                    activeTab === "org" ? "bg-fg text-bg" : "text-muted hover:text-fg"
-                  }`}
-                >
-                  <Crown className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Org Chart
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "roster"}
-                  onClick={() => setActiveTab("roster")}
-                  className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
-                    activeTab === "roster" ? "bg-fg text-bg" : "text-muted hover:text-fg"
-                  }`}
-                >
-                  <Users className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Roster &amp; Onboarding ({activeCommittee.members.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === "departments"}
-                  onClick={() => setActiveTab("departments")}
-                  className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
-                    activeTab === "departments" ? "bg-fg text-bg" : "text-muted hover:text-fg"
-                  }`}
-                >
-                  <Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Departments ({activeCommittee.departments.length})
-                </button>
-              </div>
-
-              {/* TAB 1: ORG CHART */}
-              {activeTab === "org" ? (
-                <div className="space-y-8">
-                  <div className="grid gap-4 md:grid-cols-2">
-                    <div className="border-2 border-fg bg-fg p-5 rounded-card text-bg shadow-[4px_4px_0px_var(--accent)]">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-accent">
-                        Chairperson
-                      </p>
-                      {chairpersons.length === 0 ? (
-                        <p className="mt-2 font-mono text-xs opacity-70">Not assigned yet</p>
-                      ) : (
-                        <ul className="mt-2 space-y-1.5">
-                          {chairpersons.map((m) => (
-                            <li key={m.id}>
-                              <p className="inline-flex items-center gap-2 font-display text-2xl font-bold">
-                                <span
-                                  className={`h-2.5 w-2.5 rounded-full ${
-                                    m.is_online ? "bg-stamp" : "bg-bg/35"
-                                  }`}
-                                  title={m.is_online ? "Online" : "Offline"}
-                                />
-                                {m.full_name}
-                              </p>
-                              <p className="font-mono text-xs opacity-75">
-                                {m.display_role} · {m.email}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-
-                    <div className="border-2 border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)]">
-                      <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
-                        Director
-                      </p>
-                      {directors.length === 0 ? (
-                        <p className="mt-2 font-mono text-xs text-muted">Not assigned yet</p>
-                      ) : (
-                        <ul className="mt-2 space-y-1.5">
-                          {directors.map((m) => (
-                            <li key={m.id}>
-                              <p className="inline-flex items-center gap-2 font-display text-2xl font-bold text-fg">
-                                <span
-                                  className={`h-2.5 w-2.5 rounded-full ${
-                                    m.is_online ? "bg-stamp" : "bg-line"
-                                  }`}
-                                  title={m.is_online ? "Online" : "Offline"}
-                                />
-                                {m.full_name}
-                              </p>
-                              <p className="font-mono text-xs text-muted">
-                                {m.display_role} · {m.email}
-                              </p>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
+                {activeTab === "org" ? (
+                  <div className="inline-flex border border-fg bg-surface p-1 rounded-card">
+                    <button
+                      type="button"
+                      onClick={() => setOrgView("cards")}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-sm px-3 font-mono text-[11px] font-bold uppercase tracking-wider ${
+                        orgView === "cards" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                      }`}
+                    >
+                      <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      Cards
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrgView("diagram")}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-sm px-3 font-mono text-[11px] font-bold uppercase tracking-wider ${
+                        orgView === "diagram" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                      }`}
+                    >
+                      <FolderTree className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      Diagram
+                    </button>
                   </div>
+                ) : null}
+              </div>
 
-                  {vcps.length > 0 ? (
-                    <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
-                      {vcps.map((vcp) => {
-                        const overseenDepts = vcp.department_ids
-                          .map((id) => deptById[id])
-                          .filter((d): d is Department => Boolean(d));
+              {/* TAB 1: ORG CHART (DIAGRAM | CARDS) */}
+              {activeTab === "org" ? (
+                orgView === "diagram" ? (
+                  <CommitteeDiagram
+                    committeeName={activeCommittee.name}
+                    academicYear={activeCommittee.academic_year}
+                    organizerName={activeCommittee.organizer_name}
+                    organizerEmail={activeCommittee.organizer_email}
+                    organizerIsOnline={activeCommittee.organizer_is_online}
+                    departments={activeCommittee.departments}
+                    members={activeCommittee.members}
+                  />
+                ) : (
+                  <div className="space-y-8">
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="border-2 border-fg bg-fg p-5 rounded-card text-bg shadow-[4px_4px_0px_var(--accent)]">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-accent">
+                          Chairperson
+                        </p>
+                        {chairpersons.length === 0 ? (
+                          <p className="mt-2 font-mono text-xs opacity-70">Not assigned yet</p>
+                        ) : (
+                          <ul className="mt-2 space-y-1.5">
+                            {chairpersons.map((m) => (
+                              <li key={m.id}>
+                                <p className="font-display text-2xl font-bold">{m.full_name}</p>
+                                <p className="font-mono text-xs opacity-75">
+                                  {m.display_role} · {m.email}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
 
-                        return (
-                          <div
-                            key={vcp.id}
-                            className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
-                          >
-                            <div className="border-b border-fg bg-bg px-5 py-4">
-                              <div className="flex items-center justify-between gap-2">
+                      <div className="border-2 border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)]">
+                        <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
+                          Director
+                        </p>
+                        {directors.length === 0 ? (
+                          <p className="mt-2 font-mono text-xs text-muted">Not assigned yet</p>
+                        ) : (
+                          <ul className="mt-2 space-y-1.5">
+                            {directors.map((m) => (
+                              <li key={m.id}>
+                                <p className="font-display text-2xl font-bold text-fg">
+                                  {m.full_name}
+                                </p>
+                                <p className="font-mono text-xs text-muted">
+                                  {m.display_role} · {m.email}
+                                </p>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </div>
+
+                    {vcps.length > 0 ? (
+                      <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+                        {vcps.map((vcp) => {
+                          const overseenDepts = vcp.department_ids
+                            .map((id) => deptById[id])
+                            .filter((d): d is Department => Boolean(d));
+
+                          return (
+                            <div
+                              key={vcp.id}
+                              className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
+                            >
+                              <div className="border-b border-fg bg-bg px-5 py-4">
                                 <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-accent">
                                   {vcp.position_title || "VCP"}
                                 </p>
-                                <span
-                                  className={`font-mono text-[10px] font-bold uppercase ${
-                                    vcp.is_online ? "text-stamp" : "text-muted"
-                                  }`}
-                                >
-                                  {vcp.is_online ? "● Online" : "○ Offline"}
-                                </span>
+                                <p className="mt-1 font-display text-xl font-bold text-fg">
+                                  {vcp.full_name}
+                                </p>
+                                <p className="font-mono text-[11px] text-muted">{vcp.email}</p>
                               </div>
-                              <p className="mt-1 font-display text-xl font-bold text-fg">
-                                {vcp.full_name}
-                              </p>
-                              <p className="font-mono text-[11px] text-muted">{vcp.email}</p>
-                            </div>
 
-                            <ul className="divide-y divide-line p-4 space-y-3">
-                              {overseenDepts.map((dept) => {
-                                const heads = activeCommittee.members.filter(
-                                  (m) => m.rank === "head" && m.department_ids.includes(dept.id)
-                                );
-                                const members = activeCommittee.members.filter(
-                                  (m) => m.rank === "member" && m.department_ids.includes(dept.id)
-                                );
-                                return (
-                                  <li key={dept.id} className="pt-3 first:pt-0">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <p className="font-mono text-xs font-bold uppercase tracking-wider text-fg">
-                                        {dept.name}
+                              <ul className="divide-y divide-line p-4 space-y-3">
+                                {overseenDepts.map((dept) => {
+                                  const heads = activeCommittee.members.filter(
+                                    (m) => m.rank === "head" && m.department_ids.includes(dept.id)
+                                  );
+                                  const members = activeCommittee.members.filter(
+                                    (m) => m.rank === "member" && m.department_ids.includes(dept.id)
+                                  );
+                                  return (
+                                    <li key={dept.id} className="pt-3 first:pt-0">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <p className="font-mono text-xs font-bold uppercase tracking-wider text-fg">
+                                          {dept.name}
+                                        </p>
+                                        <span className="font-mono text-[10px] text-muted tabular-nums">
+                                          {heads.length}H · {members.length}M
+                                        </span>
+                                      </div>
+                                      <p className="mt-1 text-xs text-muted">
+                                        <strong className="text-fg">Heads:</strong>{" "}
+                                        {heads.length > 0
+                                          ? heads.map((h) => h.full_name).join(", ")
+                                          : "Unassigned"}
                                       </p>
-                                      <span className="font-mono text-[10px] text-muted tabular-nums">
-                                        {heads.length}H · {members.length}M
-                                      </span>
-                                    </div>
-                                    <p className="mt-1 text-xs text-muted">
-                                      <strong className="text-fg">Heads:</strong>{" "}
-                                      {heads.length > 0
-                                        ? heads.map((h) => h.full_name).join(", ")
-                                        : "Unassigned"}
-                                    </p>
-                                    {members.length > 0 ? (
-                                      <p className="mt-0.5 text-xs text-muted">
-                                        Members: {members.map((m) => m.full_name).join(", ")}
-                                      </p>
-                                    ) : null}
-                                  </li>
-                                );
-                              })}
-                            </ul>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-
-                  {unassignedDepts.length > 0 ? (
-                    <div className="border border-line bg-surface p-5 rounded-card">
-                      <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
-                        Departments Awaiting VCP Assignment ({unassignedDepts.length})
-                      </p>
-                      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        {unassignedDepts.map((dept) => {
-                          const heads = activeCommittee.members.filter(
-                            (m) => m.rank === "head" && m.department_ids.includes(dept.id)
-                          );
-                          const members = activeCommittee.members.filter(
-                            (m) => m.rank === "member" && m.department_ids.includes(dept.id)
-                          );
-                          return (
-                            <div
-                              key={dept.id}
-                              className="rounded-card border border-line bg-bg p-3.5"
-                            >
-                              <p className="font-mono text-xs font-bold uppercase tracking-wider text-fg">
-                                {dept.name}
-                              </p>
-                              <p className="mt-1 text-xs text-muted">
-                                Heads:{" "}
-                                {heads.length > 0
-                                  ? heads.map((h) => h.full_name).join(", ")
-                                  : "—"}
-                              </p>
-                              <p className="mt-0.5 font-mono text-[10px] text-muted tabular-nums">
-                                {members.length} member(s)
-                              </p>
+                                      {members.length > 0 ? (
+                                        <p className="mt-0.5 text-xs text-muted">
+                                          Members: {members.map((m) => m.full_name).join(", ")}
+                                        </p>
+                                      ) : null}
+                                    </li>
+                                  );
+                                })}
+                              </ul>
                             </div>
                           );
                         })}
                       </div>
-                    </div>
-                  ) : null}
-                </div>
+                    ) : null}
+
+                    {unassignedDepts.length > 0 ? (
+                      <div className="border border-line bg-surface p-5 rounded-card">
+                        <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
+                          Departments Awaiting VCP Assignment ({unassignedDepts.length})
+                        </p>
+                        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                          {unassignedDepts.map((dept) => {
+                            const heads = activeCommittee.members.filter(
+                              (m) => m.rank === "head" && m.department_ids.includes(dept.id)
+                            );
+                            const members = activeCommittee.members.filter(
+                              (m) => m.rank === "member" && m.department_ids.includes(dept.id)
+                            );
+                            return (
+                              <div
+                                key={dept.id}
+                                className="rounded-card border border-line bg-bg p-3.5"
+                              >
+                                <p className="font-mono text-xs font-bold uppercase tracking-wider text-fg">
+                                  {dept.name}
+                                </p>
+                                <p className="mt-1 text-xs text-muted">
+                                  Heads:{" "}
+                                  {heads.length > 0
+                                    ? heads.map((h) => h.full_name).join(", ")
+                                    : "—"}
+                                </p>
+                                <p className="mt-0.5 font-mono text-[10px] text-muted tabular-nums">
+                                  {members.length} member(s)
+                                </p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )
               ) : null}
 
-              {/* TAB 2: ROSTER & PRE-SEEDED ONBOARDING */}
+              {/* TAB 2: ROSTER & ONBOARDING (Clean — Live Online/Offline lives in Dependency Graph) */}
               {activeTab === "roster" ? (
                 <div className="space-y-8">
                   {activeCommittee.my_role.invitable_ranks.length > 0 ? (
@@ -1324,7 +1373,8 @@ export default function CommitteePage() {
                         <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-12">
                           <p className="font-mono text-[11px] text-muted">
                             Generates a temporary password (e.g. <strong>Aara@4829</strong>) &amp;
-                            shareable login link. Member must set a strong password on first login.
+                            shareable login link. Live Online/Offline status is tracked in the
+                            Dependency Graph.
                           </p>
                           <button
                             type="submit"
@@ -1339,14 +1389,15 @@ export default function CommitteePage() {
                     </form>
                   ) : null}
 
-                  {/* Active Roster Table with Onboarding & Online/Offline Status */}
+                  {/* Active Roster Table */}
                   <div className="overflow-x-auto border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]">
                     <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
                       <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
                         Active Committee Roster ({activeCommittee.members.length})
                       </span>
                       <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                        {onlineCount} Online · {onboardedCount} Onboarded
+                        {onboardedCount} Onboarded · {activeCommittee.members.length - onboardedCount}{" "}
+                        Pending
                       </span>
                     </div>
 
@@ -1355,13 +1406,14 @@ export default function CommitteePage() {
                         No members added yet. Use the form above to add your Core leads and Heads.
                       </p>
                     ) : (
-                      <table className="w-full min-w-[760px] border-collapse text-left">
+                      <table className="w-full min-w-[720px] border-collapse text-left">
                         <thead>
                           <tr className="border-b border-line bg-bg font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
                             <th className="px-5 py-3">Member</th>
                             <th className="px-5 py-3">Rank / Position</th>
                             <th className="px-5 py-3">Departments</th>
-                            <th className="px-5 py-3">Status &amp; Presence</th>
+                            <th className="px-5 py-3">Onboarding</th>
+                            <th className="px-5 py-3">Joined</th>
                             <th className="px-5 py-3 text-right">Action</th>
                           </tr>
                         </thead>
@@ -1392,34 +1444,18 @@ export default function CommitteePage() {
                                     : "Committee-Wide"}
                                 </td>
                                 <td className="px-5 py-4">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
-                                        isPending
-                                          ? "border-accent text-accent"
-                                          : "border-stamp text-stamp"
-                                      }`}
-                                    >
-                                      {isPending ? "Pending First Login" : "Onboarded"}
-                                    </span>
-                                    <span
-                                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
-                                        m.is_online
-                                          ? "border-stamp bg-stamp/10 text-stamp"
-                                          : "border-line bg-bg text-muted"
-                                      }`}
-                                    >
-                                      <span
-                                        className={`h-1.5 w-1.5 rounded-full ${
-                                          m.is_online ? "bg-stamp" : "bg-muted"
-                                        }`}
-                                      />
-                                      {m.is_online ? "Online" : "Offline"}
-                                    </span>
-                                  </div>
-                                  <p className="mt-1 font-mono text-[10px] text-muted">
-                                    {formatLastSeen(m.last_seen_at, m.is_online)}
-                                  </p>
+                                  <span
+                                    className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                      isPending
+                                        ? "border-accent text-accent"
+                                        : "border-stamp text-stamp"
+                                    }`}
+                                  >
+                                    {isPending ? "Pending First Login" : "Onboarded"}
+                                  </span>
+                                </td>
+                                <td className="px-5 py-4 font-mono text-xs tabular-nums text-muted">
+                                  {formatDate(m.joined_at)}
                                 </td>
                                 <td className="px-5 py-4 text-right">
                                   {canRemoveMember(m) ? (
@@ -1444,7 +1480,7 @@ export default function CommitteePage() {
                     )}
                   </div>
 
-                  {/* Legacy Unaccepted Token Invites (only shown if any exist) */}
+                  {/* Legacy Token Invites */}
                   {activeCommittee.my_role.invitable_ranks.length > 0 &&
                   activeCommittee.pending_invites.length > 0 ? (
                     <div className="overflow-x-auto border border-fg bg-surface rounded-card">
@@ -1548,14 +1584,7 @@ export default function CommitteePage() {
                             <ul className="mt-4 space-y-1 border-t border-dashed border-line pt-3 text-xs text-muted">
                               {deptMembers.map((m) => (
                                 <li key={m.id} className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 truncate text-fg">
-                                    <span
-                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                        m.is_online ? "bg-stamp" : "bg-line"
-                                      }`}
-                                    />
-                                    {m.full_name}
-                                  </span>
+                                  <span className="truncate text-fg">{m.full_name}</span>
                                   <span className="shrink-0 font-mono text-[10px] uppercase text-accent">
                                     {m.rank}
                                   </span>
