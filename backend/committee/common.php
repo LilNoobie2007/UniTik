@@ -138,12 +138,15 @@ function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?ar
     }
 
     $mStmt = $pdo->prepare(
-        "SELECT cm.id, cm.rank, cm.position_title, s.must_change_password
+        "SELECT cm.id, cm.rank, cm.position_title, s.must_change_password,
+                COALESCE(json_agg(cmd.department_id) FILTER (WHERE cmd.department_id IS NOT NULL), '[]'::json) AS dept_ids_json
          FROM committee_members cm
          JOIN students s ON s.id = cm.student_id
+         LEFT JOIN committee_member_departments cmd ON cmd.member_id = cm.id
          WHERE cm.committee_id = :committee_id
            AND cm.student_id = :student_id
            AND cm.status = 'active'
+         GROUP BY cm.id, s.must_change_password
          LIMIT 1"
     );
     $mStmt->execute([
@@ -155,14 +158,13 @@ function unitik_committee_actor(PDO $pdo, array $user, string $committeeId): ?ar
         return null;
     }
 
-    $dStmt = $pdo->prepare(
-        'SELECT department_id FROM committee_member_departments WHERE member_id = :member_id'
-    );
-    $dStmt->execute(['member_id' => $member['id']]);
+    $decodedDepts = json_decode((string) ($member['dept_ids_json'] ?? '[]'), true);
     $deptIds = [];
-    foreach ($dStmt->fetchAll() as $dRow) {
-        if (is_array($dRow) && isset($dRow['department_id'])) {
-            $deptIds[] = strtolower((string) $dRow['department_id']);
+    if (is_array($decodedDepts)) {
+        foreach ($decodedDepts as $dId) {
+            if (is_string($dId) && $dId !== '') {
+                $deptIds[] = strtolower($dId);
+            }
         }
     }
 
@@ -300,21 +302,26 @@ function unitik_verify_committee_departments(PDO $pdo, string $committeeId, arra
 
 /**
  * Hydrates a single committee with departments, active roster (including onboarding & live presence),
- * pending invites, and actor capabilities.
+ * legacy pending invites, and actor capabilities in minimal DB round-trips.
  *
  * @param array<string, mixed> $user
+ * @param array<string, mixed>|null $preResolvedActor
  * @return array<string, mixed>|null
  */
-function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?array
-{
-    $actor = unitik_committee_actor($pdo, $user, $committeeId);
+function unitik_hydrate_committee(
+    PDO $pdo,
+    string $committeeId,
+    array $user,
+    ?array $preResolvedActor = null
+): ?array {
+    $actor = $preResolvedActor ?? unitik_committee_actor($pdo, $user, $committeeId);
     if ($actor === null) {
         return null;
     }
 
     $cStmt = $pdo->prepare(
         'SELECT c.id, c.organizer_id, c.name, c.academic_year, c.description, c.status, c.created_at,
-                o.full_name AS organizer_name, o.email AS organizer_email
+                o.full_name AS organizer_name, o.email AS organizer_email, o.last_seen_at AS organizer_last_seen_at
          FROM committees c
          JOIN organizers o ON o.id = c.organizer_id
          WHERE c.id = :id
@@ -346,58 +353,37 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
         ];
     }
 
+    // Single joined query for members + their assigned department UUIDs
     $mStmt = $pdo->prepare(
         "SELECT cm.id, cm.student_id, cm.rank, cm.position_title, cm.joined_at,
                 s.full_name, s.email, s.roll_number, s.is_verified,
-                s.must_change_password, s.last_seen_at
+                s.must_change_password, s.last_seen_at,
+                COALESCE(json_agg(cmd.department_id) FILTER (WHERE cmd.department_id IS NOT NULL), '[]'::json) AS dept_ids_json
          FROM committee_members cm
          JOIN students s ON s.id = cm.student_id
+         LEFT JOIN committee_member_departments cmd ON cmd.member_id = cm.id
          WHERE cm.committee_id = :committee_id AND cm.status = 'active'
+         GROUP BY cm.id, s.id
          ORDER BY cm.joined_at ASC"
     );
     $mStmt->execute(['committee_id' => $committeeId]);
-    $memberRows = $mStmt->fetchAll();
-
-    $memberIds = [];
-    foreach ($memberRows as $mRow) {
-        if (is_array($mRow) && isset($mRow['id'])) {
-            $memberIds[] = (string) $mRow['id'];
-        }
-    }
-
-    $memberDeptMap = [];
-    if (count($memberIds) > 0) {
-        $placeholders = implode(',', array_fill(0, count($memberIds), '?'));
-        $mdStmt = $pdo->prepare(
-            "SELECT member_id, department_id
-             FROM committee_member_departments
-             WHERE member_id IN ({$placeholders})"
-        );
-        $mdStmt->execute($memberIds);
-        foreach ($mdStmt->fetchAll() as $mdRow) {
-            if (!is_array($mdRow)) {
-                continue;
-            }
-            $mid = (string) $mdRow['member_id'];
-            $memberDeptMap[$mid][] = (string) $mdRow['department_id'];
-        }
-    }
 
     $members = [];
-    foreach ($memberRows as $mRow) {
+    foreach ($mStmt->fetchAll() as $mRow) {
         if (!is_array($mRow)) {
             continue;
         }
-        $mid = (string) $mRow['id'];
         $rank = (string) $mRow['rank'];
         $title = $mRow['position_title'] !== null ? (string) $mRow['position_title'] : null;
         $mustChange = unitik_to_bool($mRow['must_change_password'] ?? false);
         $lastSeen = isset($mRow['last_seen_at']) && $mRow['last_seen_at'] !== null
             ? (string) $mRow['last_seen_at']
             : null;
+        $rawDepts = json_decode((string) ($mRow['dept_ids_json'] ?? '[]'), true);
+        $deptIds = is_array($rawDepts) ? array_values(array_map('strval', $rawDepts)) : [];
 
         $members[] = [
-            'id' => $mid,
+            'id' => (string) $mRow['id'],
             'student_id' => (string) $mRow['student_id'],
             'full_name' => (string) $mRow['full_name'],
             'email' => (string) $mRow['email'],
@@ -410,7 +396,7 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
             'rank' => $rank,
             'position_title' => $title,
             'display_role' => unitik_committee_rank_label($rank, $title),
-            'department_ids' => $memberDeptMap[$mid] ?? [],
+            'department_ids' => $deptIds,
             'joined_at' => (string) $mRow['joined_at'],
         ];
     }
@@ -459,11 +445,16 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
         }
     }
 
+    $orgLastSeen = isset($cRow['organizer_last_seen_at']) && $cRow['organizer_last_seen_at'] !== null
+        ? (string) $cRow['organizer_last_seen_at']
+        : null;
+
     return [
         'id' => (string) $cRow['id'],
         'organizer_id' => (string) $cRow['organizer_id'],
         'organizer_name' => (string) $cRow['organizer_name'],
         'organizer_email' => (string) $cRow['organizer_email'],
+        'organizer_is_online' => unitik_is_recent_online($orgLastSeen),
         'name' => (string) $cRow['name'],
         'academic_year' => (string) $cRow['academic_year'],
         'description' => $cRow['description'] !== null ? (string) $cRow['description'] : null,
@@ -486,7 +477,7 @@ function unitik_hydrate_committee(PDO $pdo, string $committeeId, array $user): ?
 }
 
 /**
- * Optional transactional email notification when a pre-seeded committee account is created.
+ * Optional transactional email notification when SMTP is configured.
  *
  * @param list<string> $departmentNames
  * @return array{ok: bool, skipped?: bool, error: ?string}

@@ -56,41 +56,66 @@ try {
         unitik_json(403, ['ok' => false, 'error' => 'You do not have access to this committee.']);
     }
 
-    $validDeptIds = unitik_verify_committee_departments($pdo, $committeeId, $rawDeptIds);
-    $perm = unitik_validate_invite_permission($actor, $rank, $validDeptIds);
+    // Validate department UUIDs and resolve names in a single query
+    $cleanDeptIds = [];
+    foreach ($rawDeptIds as $raw) {
+        if (!is_string($raw)) {
+            continue;
+        }
+        $id = strtolower(trim($raw));
+        if (!unitik_is_uuid($id)) {
+            unitik_json(400, ['ok' => false, 'error' => 'Invalid department id supplied.']);
+        }
+        if (!in_array($id, $cleanDeptIds, true)) {
+            $cleanDeptIds[] = $id;
+        }
+    }
+
+    $deptNames = [];
+    if (count($cleanDeptIds) > 0) {
+        $placeholders = implode(',', array_fill(0, count($cleanDeptIds), '?'));
+        $dnStmt = $pdo->prepare(
+            "SELECT id, name FROM committee_departments WHERE committee_id = ? AND id IN ({$placeholders}) ORDER BY name ASC"
+        );
+        $dnStmt->execute(array_merge([$committeeId], $cleanDeptIds));
+        $foundIds = [];
+        foreach ($dnStmt->fetchAll() as $dnRow) {
+            if (is_array($dnRow) && isset($dnRow['id'], $dnRow['name'])) {
+                $foundIds[] = strtolower((string) $dnRow['id']);
+                $deptNames[] = (string) $dnRow['name'];
+            }
+        }
+        if (count($foundIds) !== count($cleanDeptIds)) {
+            unitik_json(400, ['ok' => false, 'error' => 'One or more selected departments do not belong to this committee.']);
+        }
+    }
+
+    $perm = unitik_validate_invite_permission($actor, $rank, $cleanDeptIds);
     if (!$perm['ok']) {
         unitik_json(403, ['ok' => false, 'error' => $perm['error'] ?? 'Not permitted to add this member.']);
     }
 
-    // Prevent email collision with a Teacher-in-Charge / Organizer account
-    $orgCheck = $pdo->prepare('SELECT id FROM organizers WHERE lower(email) = :email LIMIT 1');
-    $orgCheck->execute(['email' => $email]);
-    if ($orgCheck->fetch() !== false) {
+    // Single query to verify organizer collision + active committee metadata
+    $checkStmt = $pdo->prepare(
+        "SELECT c.name, c.academic_year, c.status,
+                EXISTS(SELECT 1 FROM organizers o WHERE lower(o.email) = :email) AS is_organizer_email
+         FROM committees c
+         WHERE c.id = :id
+         LIMIT 1"
+    );
+    $checkStmt->execute([
+        'email' => $email,
+        'id' => $committeeId,
+    ]);
+    $checkRow = $checkStmt->fetch();
+    if ($checkRow === false || (string) $checkRow['status'] !== 'active') {
+        unitik_json(404, ['ok' => false, 'error' => 'Active committee not found.']);
+    }
+    if (unitik_to_bool($checkRow['is_organizer_email'] ?? false)) {
         unitik_json(409, [
             'ok' => false,
             'error' => 'That email belongs to a Teacher-in-Charge account. Use a student email instead.',
         ]);
-    }
-
-    $cStmt = $pdo->prepare('SELECT name, academic_year, status FROM committees WHERE id = :id LIMIT 1');
-    $cStmt->execute(['id' => $committeeId]);
-    $committeeRow = $cStmt->fetch();
-    if ($committeeRow === false || (string) $committeeRow['status'] !== 'active') {
-        unitik_json(404, ['ok' => false, 'error' => 'Active committee not found.']);
-    }
-
-    $deptNames = [];
-    if (count($validDeptIds) > 0) {
-        $placeholders = implode(',', array_fill(0, count($validDeptIds), '?'));
-        $dnStmt = $pdo->prepare(
-            "SELECT name FROM committee_departments WHERE committee_id = ? AND id IN ({$placeholders}) ORDER BY name ASC"
-        );
-        $dnStmt->execute(array_merge([$committeeId], $validDeptIds));
-        foreach ($dnStmt->fetchAll() as $dnRow) {
-            if (is_array($dnRow) && isset($dnRow['name'])) {
-                $deptNames[] = (string) $dnRow['name'];
-            }
-        }
     }
 
     $normalizedTitle = $positionTitle !== '' ? $positionTitle : null;
@@ -142,7 +167,7 @@ try {
             'full_name' => $fullName,
             'email' => $email,
             'roll_number' => $rollOrNull,
-            'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT),
+            'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT, ['cost' => 10]),
         ]);
         $createdRow = $insStudent->fetch();
         if (!is_array($createdRow) || !isset($createdRow['id'])) {
@@ -157,7 +182,6 @@ try {
         $stillPendingOnboarding = unitik_to_bool($existingStudent['must_change_password'] ?? false);
 
         if ($stillPendingOnboarding) {
-            // Re-issue a fresh temporary password if they haven't completed first login yet
             $tempPassword = unitik_generate_temp_password($resolvedName, $email);
             $updStudent = $pdo->prepare(
                 'UPDATE students
@@ -167,7 +191,7 @@ try {
                  WHERE id = :id'
             );
             $updStudent->execute([
-                'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT),
+                'password_hash' => password_hash($tempPassword, PASSWORD_BCRYPT, ['cost' => 10]),
                 'roll_number' => $rollOrNull,
                 'id' => $studentId,
             ]);
@@ -180,9 +204,8 @@ try {
         }
     }
 
-    // Upsert active membership in committee_members
     $mCheck = $pdo->prepare(
-        'SELECT id, status FROM committee_members WHERE committee_id = :committee_id AND student_id = :student_id LIMIT 1 FOR UPDATE'
+        'SELECT id FROM committee_members WHERE committee_id = :committee_id AND student_id = :student_id LIMIT 1 FOR UPDATE'
     );
     $mCheck->execute([
         'committee_id' => $committeeId,
@@ -229,11 +252,11 @@ try {
         $memberId = (string) $memRow['id'];
     }
 
-    if (count($validDeptIds) > 0) {
+    if (count($cleanDeptIds) > 0) {
         $insMd = $pdo->prepare(
             'INSERT INTO committee_member_departments (member_id, department_id) VALUES (:member_id, :department_id)'
         );
-        foreach ($validDeptIds as $deptId) {
+        foreach ($cleanDeptIds as $deptId) {
             $insMd->execute([
                 'member_id' => $memberId,
                 'department_id' => $deptId,
@@ -241,35 +264,24 @@ try {
         }
     }
 
-    // Close out any older unaccepted invite rows for the same email
-    $closeOldInv = $pdo->prepare(
-        'UPDATE committee_invites
-         SET accepted_at = CURRENT_TIMESTAMP
-         WHERE committee_id = :committee_id
-           AND lower(email) = :email
-           AND accepted_at IS NULL
-           AND revoked_at IS NULL'
-    );
-    $closeOldInv->execute([
-        'committee_id' => $committeeId,
-        'email' => $email,
-    ]);
-
     $pdo->commit();
 
     $loginUrl = unitik_app_url() . '/login?email=' . rawurlencode($email);
-
-    $mailResult = unitik_send_committee_invite_email(
-        $email,
-        (string) $committeeRow['name'],
-        (string) $committeeRow['academic_year'],
-        $rank,
-        $normalizedTitle,
-        $deptNames,
-        $user['full_name'],
-        $loginUrl,
-        $tempPassword
-    );
+    $emailSent = false;
+    if (unitik_smtp_configured()) {
+        $mailResult = unitik_send_committee_invite_email(
+            $email,
+            (string) $checkRow['name'],
+            (string) $checkRow['academic_year'],
+            $rank,
+            $normalizedTitle,
+            $deptNames,
+            $user['full_name'],
+            $loginUrl,
+            $tempPassword
+        );
+        $emailSent = !empty($mailResult['ok']);
+    }
 
     unitik_json(201, [
         'ok' => true,
@@ -280,8 +292,8 @@ try {
         'role_label' => unitik_committee_rank_label($rank, $normalizedTitle),
         'department_names' => $deptNames,
         'login_url' => $loginUrl,
-        'email_sent' => $mailResult['ok'],
-        'committee' => unitik_hydrate_committee($pdo, $committeeId, $user),
+        'email_sent' => $emailSent,
+        'committee' => unitik_hydrate_committee($pdo, $committeeId, $user, $actor),
     ]);
 } catch (PDOException) {
     if ($pdo instanceof PDO && $pdo->inTransaction()) {

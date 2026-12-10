@@ -4,18 +4,10 @@ declare(strict_types=1);
 /**
  * UniTik Core Database Connection Module
  *
- * Establishes a secure PDO connection to the Supabase PostgreSQL instance.
- * Credentials are strictly injected via server environment variables to prevent
- * hardcoded secrets in the repository. Supports connection pooling (port 6543)
- * by toggling emulated prepares.
+ * Establishes a persistent PDO connection to the Supabase PostgreSQL pooler (port 6543)
+ * so Apache workers reuse warm TLS sockets across requests.
  */
 
-/**
- * Singleton PDO factory. Ensures only one connection is opened per request lifecycle.
- * 
- * @throws RuntimeException If the database refuses the connection payload.
- * @return PDO The active, connected database instance.
- */
 function db(): PDO
 {
     static $pdo = null;
@@ -24,17 +16,27 @@ function db(): PDO
         return $pdo;
     }
 
-    // Direct hardcoded connection for XAMPP stability
     $dsn = 'pgsql:host=aws-0-ap-southeast-1.pooler.supabase.com;port=6543;dbname=postgres;sslmode=require';
-    $user = 'postgres.eadjhibjwolfhunrtljs'; // e.g. postgres.abcdefghijklm
+    $user = 'postgres.eadjhibjwolfhunrtljs';
     $password = 'Unitik@9901';
 
     try {
         $pdo = new PDO($dsn, $user, $password, [
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => true, // required for port 6543 pooler
+            PDO::ATTR_EMULATE_PREPARES => true, // required for port 6543 transaction pooler
+            PDO::ATTR_PERSISTENT => true,       // reuse warm TLS socket across XAMPP requests
+            PDO::ATTR_TIMEOUT => 5,
         ]);
+
+        // Guard against any aborted transaction left on a reused persistent socket
+        if ($pdo->inTransaction()) {
+            try {
+                $pdo->rollBack();
+            } catch (Throwable) {
+                // Ignore rollback errors on stale handles
+            }
+        }
     } catch (PDOException $e) {
         throw new RuntimeException('Database connection failed: ' . $e->getMessage(), 0, $e);
     }
@@ -43,14 +45,12 @@ function db(): PDO
 }
 
 /**
- * Resolves database configuration from multiple potential environment variables.
- * Prioritizes full URI strings before falling back to discrete host/user/pass vars.
+ * Resolves database configuration from environment variables when deployed.
  *
  * @return array{host: string, port: int, dbname: string, user: string, password: string, sslmode: string}
  */
 function unitik_db_config(): array
 {
-    // Attempt URI resolution first
     $url = getenv('SUPABASE_DB_URL');
     if (!is_string($url) || $url === '') {
         $url = getenv('DATABASE_URL');
@@ -60,12 +60,10 @@ function unitik_db_config(): array
         return unitik_config_from_url($url);
     }
 
-    // Fallback to discrete variable resolution
     $host = getenv('SUPABASE_DB_HOST');
     $user = getenv('SUPABASE_DB_USER');
     $password = getenv('SUPABASE_DB_PASSWORD');
 
-    // Halt execution if critical credentials are missing
     if (!is_string($host) || $host === '' || !is_string($user) || $user === '') {
         throw new RuntimeException(
             'Database is not configured. Set SUPABASE_DB_URL or SUPABASE_DB_HOST, SUPABASE_DB_USER, and SUPABASE_DB_PASSWORD.'
@@ -88,8 +86,7 @@ function unitik_db_config(): array
 
 /**
  * Parses a standard PostgreSQL connection URI into a mapped array.
- * 
- * @param string $url The raw connection string
+ *
  * @return array{host: string, port: int, dbname: string, user: string, password: string, sslmode: string}
  */
 function unitik_config_from_url(string $url): array
@@ -124,10 +121,6 @@ function unitik_config_from_url(string $url): array
     ];
 }
 
-/**
- * Determines the strictness of the SSL connection required based on host infrastructure.
- * Supabase managed instances strictly require SSL.
- */
 function unitik_sslmode(string $host, ?string $explicit): string
 {
     $allowed = ['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'];
