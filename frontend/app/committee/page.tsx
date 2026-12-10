@@ -5,13 +5,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Building2,
+  Check,
   CheckCircle2,
   Copy,
   Crown,
+  KeyRound,
+  Lock,
   Mail,
   Plus,
   RefreshCw,
-  Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -38,6 +40,10 @@ type CommitteeMember = {
   email: string;
   roll_number: string | null;
   is_verified: boolean;
+  must_change_password?: boolean;
+  onboarding_status?: "pending" | "onboarded";
+  last_seen_at?: string | null;
+  is_online?: boolean;
   rank: CommitteeRank;
   position_title: string | null;
   display_role: string;
@@ -80,6 +86,17 @@ type Committee = {
   members: CommitteeMember[];
   pending_invites: PendingInvite[];
   my_role: MyCommitteeRole;
+};
+
+type ShareCredentials = {
+  committeeName: string;
+  memberName: string;
+  memberEmail: string;
+  roleLabel: string;
+  departmentNames: string[];
+  tempPassword: string | null;
+  accountCreated: boolean;
+  loginUrl: string;
 };
 
 type DeskTab = "org" | "roster" | "departments";
@@ -131,15 +148,25 @@ function formatDate(value: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
 
+function formatLastSeen(value: string | null | undefined, isOnline?: boolean): string {
+  if (isOnline) return "Active now";
+  if (!value) return "Never signed in";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "Offline";
+  return `Last seen ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+}
+
 export default function CommitteePage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [committees, setCommittees] = useState<Committee[]>([]);
   const [activeId, setActiveId] = useState("");
   const [activeTab, setActiveTab] = useState<DeskTab>("org");
   const [loading, setLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState("");
-  const [lastInviteUrl, setLastInviteUrl] = useState("");
+  const [shareCard, setShareCard] = useState<ShareCredentials | null>(null);
+  const [copiedTag, setCopiedTag] = useState<"" | "bundle" | "link" | "pass">("");
 
   // Create Committee Form
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -153,21 +180,29 @@ export default function CommitteePage() {
   const [deptNameInput, setDeptNameInput] = useState("");
   const [deptBusy, setDeptBusy] = useState("");
 
-  // Invite Form
-  const [inviteEmail, setInviteEmail] = useState("");
+  // Add Pre-Seeded Member Form
+  const [memberName, setMemberName] = useState("");
+  const [memberEmail, setMemberEmail] = useState("");
+  const [memberRoll, setMemberRoll] = useState("");
   const [inviteRank, setInviteRank] = useState<CommitteeRank>("member");
   const [inviteTitle, setInviteTitle] = useState("");
   const [inviteDeptIds, setInviteDeptIds] = useState<string[]>([]);
   const [inviteBusy, setInviteBusy] = useState(false);
   const [actionBusyId, setActionBusyId] = useState("");
 
+  const mustChangePassword = Boolean(user?.must_change_password);
+
   useEffect(() => {
     document.title = "Committee OS · UniTik";
   }, []);
 
-  const loadCommittees = useCallback(async () => {
-    setLoading(true);
-    setPageError("");
+  const loadCommittees = useCallback(async (silent = false) => {
+    if (silent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+      setPageError("");
+    }
     try {
       const res = await api<{ ok: true; committees: Committee[] }>("/committee/list.php");
       setCommittees(res.committees);
@@ -176,24 +211,38 @@ export default function CommitteePage() {
         return res.committees[0]?.id ?? "";
       });
     } catch (err) {
-      setPageError(failureMessage(err));
+      if (!silent) setPageError(failureMessage(err));
     } finally {
-      setLoading(false);
+      if (silent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (authStatus === "authenticated") {
-      void loadCommittees();
+    if (authStatus === "authenticated" && !mustChangePassword) {
+      void loadCommittees(false);
     }
-  }, [authStatus, loadCommittees]);
+  }, [authStatus, mustChangePassword, loadCommittees]);
+
+  // Periodic background presence sync every 30s while tab is active
+  useEffect(() => {
+    if (authStatus !== "authenticated" || mustChangePassword) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadCommittees(true);
+      }
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [authStatus, mustChangePassword, loadCommittees]);
 
   const activeCommittee = useMemo(
     () => committees.find((c) => c.id === activeId) ?? committees[0] ?? null,
     [committees, activeId]
   );
 
-  // Sync default invite rank when switching committees
   useEffect(() => {
     if (!activeCommittee) return;
     const allowed = activeCommittee.my_role.invitable_ranks;
@@ -205,6 +254,34 @@ export default function CommitteePage() {
 
   function replaceCommittee(updated: Committee) {
     setCommittees((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+  }
+
+  function copyValue(text: string, tag: "bundle" | "link" | "pass") {
+    if (typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(text);
+    setCopiedTag(tag);
+    window.setTimeout(() => {
+      setCopiedTag((prev) => (prev === tag ? "" : prev));
+    }, 1800);
+  }
+
+  function buildShareMessage(card: ShareCredentials): string {
+    const deptPart =
+      card.departmentNames.length > 0 ? ` (${card.departmentNames.join(", ")})` : "";
+    const lines = [
+      `UniTik Committee Access — ${card.committeeName}`,
+      `Name: ${card.memberName}`,
+      `Role: ${card.roleLabel}${deptPart}`,
+      `Email: ${card.memberEmail}`,
+      card.tempPassword
+        ? `Temp Password: ${card.tempPassword}`
+        : `Password: Use your existing UniTik password`,
+      `Sign In: ${card.loginUrl}`,
+      card.tempPassword
+        ? `Note: On first login, set a strong password & your Roll Number on the Dashboard.`
+        : "",
+    ].filter(Boolean);
+    return lines.join("\n");
   }
 
   async function handleCreateCommittee(event: React.FormEvent<HTMLFormElement>) {
@@ -234,7 +311,9 @@ export default function CommitteePage() {
       setNewDesc("");
       setNewDeptsText("");
       setShowCreateForm(false);
-      setNotice(`Committee "${res.committee.name}" created with ${res.committee.departments.length} department(s).`);
+      setNotice(
+        `Committee "${res.committee.name}" created with ${res.committee.departments.length} department(s).`
+      );
     } catch (err) {
       setPageError(failureMessage(err));
     } finally {
@@ -292,13 +371,13 @@ export default function CommitteePage() {
     }
   }
 
-  async function handleSendInvite(event: React.FormEvent<HTMLFormElement>) {
+  async function handleAddMember(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeCommittee) return;
 
     setPageError("");
     setNotice("");
-    setLastInviteUrl("");
+    setShareCard(null);
 
     const deptPayload =
       inviteRank === "chairperson" || inviteRank === "director" ? [] : inviteDeptIds;
@@ -307,29 +386,55 @@ export default function CommitteePage() {
     try {
       const res = await api<{
         ok: true;
+        account_created: boolean;
+        temp_password: string | null;
+        member_name: string;
+        member_email: string;
+        role_label: string;
+        department_names: string[];
+        login_url: string;
         email_sent: boolean;
-        email_error: string | null;
-        invite_url: string;
         committee: Committee;
       }>("/committee/invite.php", {
         method: "POST",
         body: JSON.stringify({
           committee_id: activeCommittee.id,
-          email: inviteEmail.trim().toLowerCase(),
+          full_name: memberName.trim(),
+          email: memberEmail.trim().toLowerCase(),
+          roll_number: memberRoll.trim().toUpperCase(),
           rank: inviteRank,
           position_title: inviteTitle.trim(),
           department_ids: deptPayload,
         }),
       });
+
       replaceCommittee(res.committee);
-      setInviteEmail("");
+      setMemberName("");
+      setMemberEmail("");
+      setMemberRoll("");
       setInviteTitle("");
       setInviteDeptIds([]);
-      setLastInviteUrl(res.invite_url);
+
+      const browserLoginUrl =
+        typeof window !== "undefined"
+          ? `${window.location.origin}/login?email=${encodeURIComponent(res.member_email)}`
+          : res.login_url;
+
+      setShareCard({
+        committeeName: activeCommittee.name,
+        memberName: res.member_name,
+        memberEmail: res.member_email,
+        roleLabel: res.role_label,
+        departmentNames: res.department_names,
+        tempPassword: res.temp_password,
+        accountCreated: res.account_created,
+        loginUrl: browserLoginUrl,
+      });
+
       setNotice(
-        res.email_sent
-          ? "Invitation email dispatched with a 7-day onboarding link."
-          : `Invitation created (email warning: ${res.email_error ?? "SMTP offline"}). Copy the direct link below.`
+        res.temp_password
+          ? `${res.member_name} added as ${res.role_label}. Share their temporary login card below.`
+          : `${res.member_name} linked to ${res.role_label} using their existing UniTik pass.`
       );
     } catch (err) {
       setPageError(failureMessage(err));
@@ -345,23 +450,13 @@ export default function CommitteePage() {
     try {
       const res = await api<{
         ok: true;
-        message?: string;
-        email_sent?: boolean;
-        invite_url?: string;
         committee: Committee;
       }>("/committee/invites.php", {
         method: "POST",
         body: JSON.stringify({ invite_id: inviteId, action }),
       });
       replaceCommittee(res.committee);
-      if (res.invite_url) setLastInviteUrl(res.invite_url);
-      setNotice(
-        action === "revoke"
-          ? "Invitation revoked."
-          : res.email_sent
-            ? "Fresh 7-day invitation link emailed."
-            : "Fresh invitation link generated (copy below)."
-      );
+      setNotice(action === "revoke" ? "Legacy invite revoked." : "Legacy invite refreshed.");
     } catch (err) {
       setPageError(failureMessage(err));
     } finally {
@@ -389,17 +484,11 @@ export default function CommitteePage() {
     }
   }
 
-  function copyLink(url: string) {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(url);
-      setNotice("Invite link copied to clipboard.");
-    }
-  }
-
   const isPlanner = user?.role === "organizer" || user?.role === "admin";
-  const isLoading = authStatus === "loading" || (authStatus === "authenticated" && loading);
+  const isLoading =
+    authStatus === "loading" ||
+    (authStatus === "authenticated" && !mustChangePassword && loading);
 
-  // Derived org chart buckets for the active committee
   const deptById = useMemo(() => {
     const map: Record<string, Department> = {};
     for (const d of activeCommittee?.departments ?? []) {
@@ -420,6 +509,10 @@ export default function CommitteePage() {
   const chairpersons = (activeCommittee?.members ?? []).filter((m) => m.rank === "chairperson");
   const directors = (activeCommittee?.members ?? []).filter((m) => m.rank === "director");
   const vcps = (activeCommittee?.members ?? []).filter((m) => m.rank === "vcp");
+  const onlineCount = (activeCommittee?.members ?? []).filter((m) => m.is_online).length;
+  const onboardedCount = (activeCommittee?.members ?? []).filter(
+    (m) => m.onboarding_status !== "pending" && !m.must_change_password
+  ).length;
 
   const vcpCoveredDeptIds = new Set(vcps.flatMap((v) => v.department_ids));
   const unassignedDepts = (activeCommittee?.departments ?? []).filter(
@@ -459,8 +552,8 @@ export default function CommitteePage() {
             Sign in to open Committee OS.
           </h1>
           <p className="mt-4 text-base leading-relaxed text-muted">
-            Teachers-in-Charge manage committees and Core leads here. Invited students view their
-            department hierarchy and invites.
+            Teachers-in-Charge manage committees and Core leads here. Added committee members view
+            their department hierarchy and roster.
           </p>
           <Link
             href="/login"
@@ -480,7 +573,32 @@ export default function CommitteePage() {
         </div>
       ) : null}
 
-      {!isLoading && authStatus === "authenticated" && user !== null ? (
+      {/* Option A Gate: Pre-seeded member must set strong password + roll number first */}
+      {authStatus === "authenticated" && user !== null && mustChangePassword ? (
+        <div className="mt-6 max-w-xl border-2 border-accent bg-surface p-8 rounded-card shadow-[4px_4px_0px_var(--accent)]">
+          <p className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
+            <Lock className="h-3.5 w-3.5" strokeWidth={2} />
+            First-Login Setup Required
+          </p>
+          <h1 className="mt-2 font-display text-3xl font-bold leading-tight tracking-tight text-fg">
+            Secure your account to unlock Committee OS.
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted">
+            You signed in with a temporary committee password. Set your own strong password and
+            confirm your Campus Roll Number on the Dashboard to unlock Committee OS and the Door
+            Scanner.
+          </p>
+          <Link
+            href="/dashboard"
+            className="mt-6 inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-[0.18em] text-accent-fg shadow-[3px_3px_0px_var(--fg)]"
+          >
+            Complete Setup on Dashboard
+            <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+          </Link>
+        </div>
+      ) : null}
+
+      {!isLoading && authStatus === "authenticated" && user !== null && !mustChangePassword ? (
         <div className="mt-5 space-y-8">
           {/* Header Row */}
           <div className="flex flex-col gap-5 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
@@ -492,12 +610,24 @@ export default function CommitteePage() {
                 {activeCommittee
                   ? `${activeCommittee.academic_year} · Teacher-in-Charge: ${activeCommittee.organizer_name}`
                   : isPlanner
-                    ? "Create a campus committee, configure departments, and invite your Core leads."
-                    : "Your committee assignments appear here once you accept an email invitation."}
+                    ? "Create a campus committee, configure departments, and pre-seed Core leads with shareable login cards."
+                    : "Your committee assignments appear here once a Teacher or Core lead adds you."}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              {activeCommittee ? (
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={() => void loadCommittees(true)}
+                  className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-surface px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                  Refresh Status
+                </button>
+              ) : null}
+
               {isPlanner ? (
                 <button
                   type="button"
@@ -522,10 +652,7 @@ export default function CommitteePage() {
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  setNotice("");
-                  setLastInviteUrl("");
-                }}
+                onClick={() => setNotice("")}
                 aria-label="Dismiss notice"
                 className="text-muted hover:text-fg"
               >
@@ -534,22 +661,98 @@ export default function CommitteePage() {
             </div>
           ) : null}
 
-          {lastInviteUrl !== "" ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-fg bg-bg px-4 py-3 font-mono text-xs">
-              <div className="min-w-0 flex-1">
-                <p className="text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Direct Onboarding Link (7-day single-use)
-                </p>
-                <p className="mt-1 truncate text-fg">{lastInviteUrl}</p>
+          {/* Shareable Pre-Seeded Login Card (WhatsApp / Direct Copy) */}
+          {shareCard !== null ? (
+            <div className="border-2 border-fg bg-bg rounded-card shadow-[4px_4px_0px_var(--fg)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-fg bg-fg px-5 py-3 text-bg">
+                <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em]">
+                  <KeyRound className="h-3.5 w-3.5 text-accent" strokeWidth={2} />
+                  Shareable Member Sign-In Card
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShareCard(null)}
+                  aria-label="Close share card"
+                  className="text-bg/70 hover:text-bg"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => copyLink(lastInviteUrl)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
-              >
-                <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
-                Copy Link
-              </button>
+
+              <div className="grid gap-4 p-5 sm:grid-cols-12 sm:items-center">
+                <div className="space-y-1.5 font-mono text-xs sm:col-span-8">
+                  <p className="text-fg">
+                    <span className="text-muted">MEMBER:</span>{" "}
+                    <strong>{shareCard.memberName}</strong> ({shareCard.roleLabel}
+                    {shareCard.departmentNames.length > 0
+                      ? ` · ${shareCard.departmentNames.join(", ")}`
+                      : ""}
+                    )
+                  </p>
+                  <p className="text-fg">
+                    <span className="text-muted">EMAIL:</span> {shareCard.memberEmail}
+                  </p>
+                  {shareCard.tempPassword ? (
+                    <p className="text-fg">
+                      <span className="text-muted">TEMP PASSWORD:</span>{" "}
+                      <span className="rounded-sm border border-fg bg-surface px-2 py-0.5 font-bold text-accent">
+                        {shareCard.tempPassword}
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-stamp">
+                      Existing UniTik account linked — member keeps their current password.
+                    </p>
+                  )}
+                  <p className="truncate text-muted">
+                    <span className="text-muted">SIGN-IN LINK:</span>{" "}
+                    <span className="text-fg">{shareCard.loginUrl}</span>
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2 sm:col-span-4 sm:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => copyValue(buildShareMessage(shareCard), "bundle")}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-card border border-fg bg-accent px-3.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent-fg shadow-[2px_2px_0px_var(--fg)]"
+                  >
+                    {copiedTag === "bundle" ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedTag === "bundle" ? "Copied Details!" : "Copy Share Text"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => copyValue(shareCard.loginUrl, "link")}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-card border border-fg bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
+                  >
+                    {copiedTag === "link" ? (
+                      <Check className="h-3.5 w-3.5 text-stamp" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    {copiedTag === "link" ? "Link Copied" : "Copy Link"}
+                  </button>
+
+                  {shareCard.tempPassword ? (
+                    <button
+                      type="button"
+                      onClick={() => copyValue(shareCard.tempPassword ?? "", "pass")}
+                      className="inline-flex h-10 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:border-fg"
+                    >
+                      {copiedTag === "pass" ? (
+                        <Check className="h-3.5 w-3.5 text-stamp" />
+                      ) : (
+                        <KeyRound className="h-3.5 w-3.5" />
+                      )}
+                      {copiedTag === "pass" ? "Copied!" : "Copy Pass"}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
             </div>
           ) : null}
 
@@ -659,7 +862,7 @@ export default function CommitteePage() {
             </form>
           ) : null}
 
-          {/* Committee Switcher (for multi-committee users) */}
+          {/* Committee Switcher */}
           {committees.length > 1 ? (
             <div className="flex flex-wrap items-center gap-2">
               {committees.map((c) => (
@@ -679,7 +882,6 @@ export default function CommitteePage() {
             </div>
           ) : null}
 
-          {/* Empty State */}
           {activeCommittee === null ? (
             <div className="border border-dashed border-line bg-surface p-10 rounded-card text-center">
               <Building2 className="mx-auto h-8 w-8 text-muted" strokeWidth={1.5} />
@@ -689,12 +891,12 @@ export default function CommitteePage() {
               <p className="mt-2 text-sm text-muted">
                 {isPlanner
                   ? 'Click "New Committee" above to initialize your committee hierarchy and departments.'
-                  : "You haven't joined a committee yet. Open an invite link from your email to join."}
+                  : "You haven't been added to a committee yet."}
               </p>
             </div>
           ) : (
             <div className="space-y-8">
-              {/* My Committee Assignment Banner */}
+              {/* Committee Summary & Live Presence Strip */}
               <div className="grid gap-4 border border-fg bg-surface p-5 rounded-card shadow-[4px_4px_0px_var(--fg)] sm:grid-cols-4">
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
@@ -719,18 +921,19 @@ export default function CommitteePage() {
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                    Departments
+                    Onboarded
                   </p>
                   <p className="mt-1 font-mono text-xl font-bold tabular-nums text-fg">
-                    {activeCommittee.departments.length}
+                    {onboardedCount} / {activeCommittee.members.length}
                   </p>
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                    Active Members
+                    Online Now
                   </p>
-                  <p className="mt-1 font-mono text-xl font-bold tabular-nums text-fg">
-                    {activeCommittee.members.length}
+                  <p className="mt-1 inline-flex items-center gap-2 font-mono text-xl font-bold tabular-nums text-stamp">
+                    <span className="h-2.5 w-2.5 rounded-full bg-stamp" />
+                    {onlineCount}
                   </p>
                 </div>
               </div>
@@ -763,7 +966,7 @@ export default function CommitteePage() {
                   }`}
                 >
                   <Users className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Roster &amp; Invites ({activeCommittee.members.length})
+                  Roster &amp; Onboarding ({activeCommittee.members.length})
                 </button>
                 <button
                   type="button"
@@ -782,7 +985,6 @@ export default function CommitteePage() {
               {/* TAB 1: ORG CHART */}
               {activeTab === "org" ? (
                 <div className="space-y-8">
-                  {/* Top Leadership Tier: Chairperson & Director */}
                   <div className="grid gap-4 md:grid-cols-2">
                     <div className="border-2 border-fg bg-fg p-5 rounded-card text-bg shadow-[4px_4px_0px_var(--accent)]">
                       <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-accent">
@@ -794,7 +996,15 @@ export default function CommitteePage() {
                         <ul className="mt-2 space-y-1.5">
                           {chairpersons.map((m) => (
                             <li key={m.id}>
-                              <p className="font-display text-2xl font-bold">{m.full_name}</p>
+                              <p className="inline-flex items-center gap-2 font-display text-2xl font-bold">
+                                <span
+                                  className={`h-2.5 w-2.5 rounded-full ${
+                                    m.is_online ? "bg-stamp" : "bg-bg/35"
+                                  }`}
+                                  title={m.is_online ? "Online" : "Offline"}
+                                />
+                                {m.full_name}
+                              </p>
                               <p className="font-mono text-xs opacity-75">
                                 {m.display_role} · {m.email}
                               </p>
@@ -814,7 +1024,13 @@ export default function CommitteePage() {
                         <ul className="mt-2 space-y-1.5">
                           {directors.map((m) => (
                             <li key={m.id}>
-                              <p className="font-display text-2xl font-bold text-fg">
+                              <p className="inline-flex items-center gap-2 font-display text-2xl font-bold text-fg">
+                                <span
+                                  className={`h-2.5 w-2.5 rounded-full ${
+                                    m.is_online ? "bg-stamp" : "bg-line"
+                                  }`}
+                                  title={m.is_online ? "Online" : "Offline"}
+                                />
                                 {m.full_name}
                               </p>
                               <p className="font-mono text-xs text-muted">
@@ -827,7 +1043,6 @@ export default function CommitteePage() {
                     </div>
                   </div>
 
-                  {/* VCP Columns with Overseen Departments */}
                   {vcps.length > 0 ? (
                     <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
                       {vcps.map((vcp) => {
@@ -841,9 +1056,18 @@ export default function CommitteePage() {
                             className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
                           >
                             <div className="border-b border-fg bg-bg px-5 py-4">
-                              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-accent">
-                                {vcp.position_title || "VCP"}
-                              </p>
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-accent">
+                                  {vcp.position_title || "VCP"}
+                                </p>
+                                <span
+                                  className={`font-mono text-[10px] font-bold uppercase ${
+                                    vcp.is_online ? "text-stamp" : "text-muted"
+                                  }`}
+                                >
+                                  {vcp.is_online ? "● Online" : "○ Offline"}
+                                </span>
+                              </div>
                               <p className="mt-1 font-display text-xl font-bold text-fg">
                                 {vcp.full_name}
                               </p>
@@ -889,7 +1113,6 @@ export default function CommitteePage() {
                     </div>
                   ) : null}
 
-                  {/* Remaining Departments Without a VCP Yet */}
                   {unassignedDepts.length > 0 ? (
                     <div className="border border-line bg-surface p-5 rounded-card">
                       <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
@@ -929,38 +1152,56 @@ export default function CommitteePage() {
                 </div>
               ) : null}
 
-              {/* TAB 2: ROSTER & INVITES */}
+              {/* TAB 2: ROSTER & PRE-SEEDED ONBOARDING */}
               {activeTab === "roster" ? (
                 <div className="space-y-8">
-                  {/* Invite Composer (Only for actors with invite authority) */}
                   {activeCommittee.my_role.invitable_ranks.length > 0 ? (
                     <form
-                      onSubmit={handleSendInvite}
+                      onSubmit={handleAddMember}
                       className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
                     >
-                      <div className="flex items-center justify-between border-b border-line px-6 py-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-6 py-4">
                         <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
                           <UserPlus className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                          Invite Committee Member via Email Link
+                          Add Committee Member (Instant Pre-Seeded Account)
                         </span>
                         <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                          7-Day Single-Use Link
+                          No SMTP Required · Shareable Sign-In Card
                         </span>
                       </div>
 
                       <div className="grid gap-4 p-6 sm:grid-cols-12">
+                        <div className="sm:col-span-4">
+                          <label
+                            htmlFor="add-name"
+                            className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                          >
+                            Member Full Name
+                          </label>
+                          <input
+                            id="add-name"
+                            type="text"
+                            maxLength={100}
+                            value={memberName}
+                            onChange={(e) => setMemberName(e.target.value)}
+                            placeholder="e.g. Aarav Sharma"
+                            required
+                            className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
+                          />
+                        </div>
+
                         <div className="sm:col-span-5">
                           <label
-                            htmlFor="inv-email"
+                            htmlFor="add-email"
                             className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
                           >
                             Student Email
                           </label>
                           <input
-                            id="inv-email"
+                            id="add-email"
                             type="email"
-                            value={inviteEmail}
-                            onChange={(e) => setInviteEmail(e.target.value)}
+                            value={memberEmail}
+                            onChange={(e) => setMemberEmail(e.target.value)}
                             placeholder="student@campus.edu"
                             required
                             className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
@@ -968,6 +1209,24 @@ export default function CommitteePage() {
                         </div>
 
                         <div className="sm:col-span-3">
+                          <label
+                            htmlFor="add-roll"
+                            className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                          >
+                            Roll No. (Optional)
+                          </label>
+                          <input
+                            id="add-roll"
+                            type="text"
+                            maxLength={50}
+                            value={memberRoll}
+                            onChange={(e) => setMemberRoll(e.target.value.toUpperCase())}
+                            placeholder="Member fills on login"
+                            className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs uppercase text-fg placeholder:normal-case focus:border-fg"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-5">
                           <label
                             htmlFor="inv-rank"
                             className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
@@ -991,7 +1250,7 @@ export default function CommitteePage() {
                           </select>
                         </div>
 
-                        <div className="sm:col-span-4">
+                        <div className="sm:col-span-7">
                           <label
                             htmlFor="inv-title"
                             className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
@@ -1008,7 +1267,7 @@ export default function CommitteePage() {
                               inviteRank === "vcp"
                                 ? "e.g. VCP Operations"
                                 : inviteRank === "head"
-                                  ? "e.g. Security Head"
+                                  ? "e.g. Technicals Head"
                                   : "Optional display title"
                             }
                             className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
@@ -1025,7 +1284,7 @@ export default function CommitteePage() {
 
                             {invitableDepts.length === 0 ? (
                               <p className="mt-2 font-mono text-xs text-accent">
-                                Add departments first in the Departments tab before inviting VCPs,
+                                Add departments first in the Departments tab before adding VCPs,
                                 Heads, or Members.
                               </p>
                             ) : (
@@ -1062,145 +1321,165 @@ export default function CommitteePage() {
                           </div>
                         ) : null}
 
-                        <div className="flex justify-end sm:col-span-12">
+                        <div className="flex flex-wrap items-center justify-between gap-3 sm:col-span-12">
+                          <p className="font-mono text-[11px] text-muted">
+                            Generates a temporary password (e.g. <strong>Aara@4829</strong>) &amp;
+                            shareable login link. Member must set a strong password on first login.
+                          </p>
                           <button
                             type="submit"
                             disabled={inviteBusy}
                             className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] disabled:opacity-60"
                           >
-                            <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
-                            {inviteBusy ? "Sending Invite…" : "Send Invite Link"}
+                            <UserPlus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            {inviteBusy ? "Adding Member…" : "Add & Generate Login"}
                           </button>
                         </div>
                       </div>
                     </form>
                   ) : null}
 
-                  {/* Active Roster Table */}
+                  {/* Active Roster Table with Onboarding & Online/Offline Status */}
                   <div className="overflow-x-auto border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]">
-                    <div className="border-b border-line px-5 py-3.5 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
-                      Active Committee Roster ({activeCommittee.members.length})
+                    <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+                      <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
+                        Active Committee Roster ({activeCommittee.members.length})
+                      </span>
+                      <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                        {onlineCount} Online · {onboardedCount} Onboarded
+                      </span>
                     </div>
+
                     {activeCommittee.members.length === 0 ? (
                       <p className="p-6 font-mono text-xs text-muted">
-                        No members have accepted invitations yet.
+                        No members added yet. Use the form above to add your Core leads and Heads.
                       </p>
                     ) : (
-                      <table className="w-full min-w-[680px] border-collapse text-left">
+                      <table className="w-full min-w-[760px] border-collapse text-left">
                         <thead>
                           <tr className="border-b border-line bg-bg font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
                             <th className="px-5 py-3">Member</th>
                             <th className="px-5 py-3">Rank / Position</th>
                             <th className="px-5 py-3">Departments</th>
-                            <th className="px-5 py-3">Joined</th>
+                            <th className="px-5 py-3">Status &amp; Presence</th>
                             <th className="px-5 py-3 text-right">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-line text-sm">
-                          {activeCommittee.members.map((m) => (
-                            <tr key={m.id} className="hover:bg-bg/50">
-                              <td className="px-5 py-4">
-                                <p className="font-display font-bold text-fg">{m.full_name}</p>
-                                <p className="font-mono text-xs text-muted">
-                                  {m.email}
-                                  {m.roll_number ? ` · ${m.roll_number}` : ""}
-                                </p>
-                              </td>
-                              <td className="px-5 py-4">
-                                <span className="inline-block border border-fg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-fg">
-                                  {m.rank}
-                                </span>
-                                <p className="mt-1 text-xs text-muted">{m.display_role}</p>
-                              </td>
-                              <td className="px-5 py-4 font-mono text-xs text-fg">
-                                {m.department_ids.length > 0
-                                  ? m.department_ids
-                                      .map((id) => deptById[id]?.name ?? "Dept")
-                                      .join(", ")
-                                  : "Committee-Wide"}
-                              </td>
-                              <td className="px-5 py-4 font-mono text-xs tabular-nums text-muted">
-                                {formatDate(m.joined_at)}
-                              </td>
-                              <td className="px-5 py-4 text-right">
-                                {canRemoveMember(m) ? (
-                                  <button
-                                    type="button"
-                                    disabled={actionBusyId === m.id}
-                                    onClick={() => void handleRemoveMember(m)}
-                                    className="inline-flex h-8 items-center gap-1 rounded-card border border-line px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-muted hover:border-accent hover:text-accent disabled:opacity-50"
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                    Remove
-                                  </button>
-                                ) : (
-                                  <span className="font-mono text-[10px] text-muted">—</span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
+                          {activeCommittee.members.map((m) => {
+                            const isPending =
+                              m.onboarding_status === "pending" || Boolean(m.must_change_password);
+                            return (
+                              <tr key={m.id} className="hover:bg-bg/50">
+                                <td className="px-5 py-4">
+                                  <p className="font-display font-bold text-fg">{m.full_name}</p>
+                                  <p className="font-mono text-xs text-muted">
+                                    {m.email}
+                                    {m.roll_number ? ` · ${m.roll_number}` : " · Roll pending"}
+                                  </p>
+                                </td>
+                                <td className="px-5 py-4">
+                                  <span className="inline-block border border-fg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-fg">
+                                    {m.rank}
+                                  </span>
+                                  <p className="mt-1 text-xs text-muted">{m.display_role}</p>
+                                </td>
+                                <td className="px-5 py-4 font-mono text-xs text-fg">
+                                  {m.department_ids.length > 0
+                                    ? m.department_ids
+                                        .map((id) => deptById[id]?.name ?? "Dept")
+                                        .join(", ")
+                                    : "Committee-Wide"}
+                                </td>
+                                <td className="px-5 py-4">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                        isPending
+                                          ? "border-accent text-accent"
+                                          : "border-stamp text-stamp"
+                                      }`}
+                                    >
+                                      {isPending ? "Pending First Login" : "Onboarded"}
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center gap-1 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                        m.is_online
+                                          ? "border-stamp bg-stamp/10 text-stamp"
+                                          : "border-line bg-bg text-muted"
+                                      }`}
+                                    >
+                                      <span
+                                        className={`h-1.5 w-1.5 rounded-full ${
+                                          m.is_online ? "bg-stamp" : "bg-muted"
+                                        }`}
+                                      />
+                                      {m.is_online ? "Online" : "Offline"}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 font-mono text-[10px] text-muted">
+                                    {formatLastSeen(m.last_seen_at, m.is_online)}
+                                  </p>
+                                </td>
+                                <td className="px-5 py-4 text-right">
+                                  {canRemoveMember(m) ? (
+                                    <button
+                                      type="button"
+                                      disabled={actionBusyId === m.id}
+                                      onClick={() => void handleRemoveMember(m)}
+                                      className="inline-flex h-8 items-center gap-1 rounded-card border border-line px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-muted hover:border-accent hover:text-accent disabled:opacity-50"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      Remove
+                                    </button>
+                                  ) : (
+                                    <span className="font-mono text-[10px] text-muted">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     )}
                   </div>
 
-                  {/* Pending Invites Table */}
-                  {activeCommittee.my_role.invitable_ranks.length > 0 ? (
+                  {/* Legacy Unaccepted Token Invites (only shown if any exist) */}
+                  {activeCommittee.my_role.invitable_ranks.length > 0 &&
+                  activeCommittee.pending_invites.length > 0 ? (
                     <div className="overflow-x-auto border border-fg bg-surface rounded-card">
                       <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
                         <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
                           <Mail className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                          Pending Invitations ({activeCommittee.pending_invites.length})
+                          Legacy Invite Links ({activeCommittee.pending_invites.length})
                         </span>
                       </div>
 
-                      {activeCommittee.pending_invites.length === 0 ? (
-                        <p className="p-6 font-mono text-xs text-muted">
-                          No pending invitations.
-                        </p>
-                      ) : (
-                        <ul className="divide-y divide-line">
-                          {activeCommittee.pending_invites.map((inv) => (
-                            <li
-                              key={inv.id}
-                              className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 text-xs"
+                      <ul className="divide-y divide-line">
+                        {activeCommittee.pending_invites.map((inv) => (
+                          <li
+                            key={inv.id}
+                            className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 text-xs"
+                          >
+                            <div>
+                              <p className="font-mono font-bold text-fg">{inv.email}</p>
+                              <p className="mt-0.5 text-muted">
+                                {inv.position_title || RANK_LABELS[inv.rank]} · Expires{" "}
+                                {formatDate(inv.expires_at)}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={actionBusyId === inv.id}
+                              onClick={() => void handleInviteAction(inv.id, "revoke")}
+                              className="inline-flex h-8 items-center gap-1 rounded-card border border-accent px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
                             >
-                              <div>
-                                <p className="font-mono font-bold text-fg">{inv.email}</p>
-                                <p className="mt-0.5 text-muted">
-                                  {inv.position_title || RANK_LABELS[inv.rank]} ·{" "}
-                                  {inv.department_ids.length > 0
-                                    ? inv.department_ids
-                                        .map((id) => deptById[id]?.name ?? "Dept")
-                                        .join(", ")
-                                    : "Committee-Wide"}{" "}
-                                  · Expires {formatDate(inv.expires_at)}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={actionBusyId === inv.id}
-                                  onClick={() => void handleInviteAction(inv.id, "resend")}
-                                  className="inline-flex h-8 items-center gap-1 rounded-card border border-fg bg-bg px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
-                                >
-                                  <RefreshCw className="h-3 w-3" />
-                                  Resend
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={actionBusyId === inv.id}
-                                  onClick={() => void handleInviteAction(inv.id, "revoke")}
-                                  className="inline-flex h-8 items-center gap-1 rounded-card border border-accent px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-accent hover:bg-accent hover:text-accent-fg disabled:opacity-50"
-                                >
-                                  <X className="h-3 w-3" />
-                                  Revoke
-                                </button>
-                              </div>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                              <X className="h-3 w-3" />
+                              Revoke
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   ) : null}
                 </div>
@@ -1269,7 +1548,14 @@ export default function CommitteePage() {
                             <ul className="mt-4 space-y-1 border-t border-dashed border-line pt-3 text-xs text-muted">
                               {deptMembers.map((m) => (
                                 <li key={m.id} className="flex items-center justify-between gap-2">
-                                  <span className="truncate text-fg">{m.full_name}</span>
+                                  <span className="inline-flex items-center gap-1.5 truncate text-fg">
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                        m.is_online ? "bg-stamp" : "bg-line"
+                                      }`}
+                                    />
+                                    {m.full_name}
+                                  </span>
                                   <span className="shrink-0 font-mono text-[10px] uppercase text-accent">
                                     {m.rank}
                                   </span>

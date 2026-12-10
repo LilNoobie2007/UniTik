@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   Hash,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   ScanLine,
@@ -18,6 +19,7 @@ import {
   Ticket,
   UserCheck,
 } from "lucide-react";
+import { PasswordInput } from "../../components/PasswordInput";
 import { ApiError, api, type User } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -44,6 +46,15 @@ export default function DashboardPage() {
   const [signOutError, setSignOutError] = useState("");
   const [leaving, setLeaving] = useState(false);
 
+  // First-Login Mandatory Strong Password + Roll Number Setup (Option A)
+  const [setupRoll, setSetupRoll] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupError, setSetupError] = useState("");
+  const [setupNotice, setSetupNotice] = useState("");
+
+  // Optional Email OTP Verification
   const [rollInput, setRollInput] = useState("");
   const [otpInput, setOtpInput] = useState("");
   const [otpBusy, setOtpBusy] = useState<"send" | "verify" | "">("");
@@ -57,6 +68,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (user?.roll_number) {
       setRollInput(user.roll_number);
+      setSetupRoll(user.roll_number);
     }
   }, [user?.roll_number]);
 
@@ -70,6 +82,49 @@ export default function DashboardPage() {
     } catch (err) {
       setSignOutError(err instanceof ApiError ? err.message : "The campus server didn't answer.");
       setLeaving(false);
+    }
+  }
+
+  async function submitFirstLoginSetup(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSetupError("");
+    setSetupNotice("");
+
+    const roll = setupRoll.trim().toUpperCase();
+    if (!/^[A-Z0-9][A-Z0-9/_-]{1,49}$/.test(roll)) {
+      setSetupError("Enter a valid campus roll number (2–50 letters/numbers).");
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 72) {
+      setSetupError("New password must be 8–72 characters.");
+      return;
+    }
+    if (!/[A-Za-z]/.test(newPassword) || !(/[0-9]/.test(newPassword) || /[^A-Za-z0-9]/.test(newPassword))) {
+      setSetupError("Include at least one letter and one number or symbol.");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setSetupError("Passwords do not match.");
+      return;
+    }
+
+    setSetupBusy(true);
+    try {
+      const res = await api<{ ok: true; message: string }>("/change_password.php", {
+        method: "POST",
+        body: JSON.stringify({
+          roll_number: roll,
+          new_password: newPassword,
+        }),
+      });
+      setNewPassword("");
+      setConfirmPassword("");
+      setSetupNotice(res.message);
+      await refresh();
+    } catch (err) {
+      setSetupError(err instanceof ApiError ? err.message : "Could not complete account setup.");
+    } finally {
+      setSetupBusy(false);
     }
   }
 
@@ -129,7 +184,8 @@ export default function DashboardPage() {
     }
   }
 
-  const needsVerification = user?.role === "student" && !user.is_verified;
+  const mustChangePassword = Boolean(user?.must_change_password);
+  const needsVerification = user?.role === "student" && !user.is_verified && !mustChangePassword;
 
   return (
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
@@ -195,20 +251,29 @@ export default function DashboardPage() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 divide-x divide-line border border-line bg-surface rounded-card sm:w-auto">
+            <div className="grid grid-cols-3 divide-x divide-line border border-line bg-surface rounded-card sm:w-auto">
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Campus Email
+                  Presence
                 </p>
-                {needsVerification ? (
+                <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-stamp">
+                  <span className="h-2 w-2 rounded-full bg-stamp" />
+                  Online
+                </p>
+              </div>
+              <div className="px-4 py-3 sm:px-5">
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                  Status
+                </p>
+                {mustChangePassword ? (
                   <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-accent">
-                    <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    Unverified
+                    <Lock className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Setup Needed
                   </p>
                 ) : (
                   <p className="mt-1 inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase tracking-wider text-stamp">
                     <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    Verified
+                    Onboarded
                   </p>
                 )}
               </div>
@@ -223,16 +288,140 @@ export default function DashboardPage() {
             </div>
           </div>
 
+          {setupNotice !== "" ? (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-card border border-stamp bg-surface px-4 py-3 text-sm text-fg"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-stamp" strokeWidth={1.75} />
+              <span>{setupNotice}</span>
+            </div>
+          ) : null}
+
+          {/* OPTION A: Mandatory First-Login Strong Password + Roll Number Gate */}
+          {mustChangePassword ? (
+            <form
+              onSubmit={submitFirstLoginSetup}
+              className="border-2 border-accent bg-surface rounded-card shadow-[5px_5px_0px_var(--accent)]"
+              noValidate
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-fg px-6 py-4 text-bg">
+                <span className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.18em]">
+                  <Lock className="h-4 w-4 text-accent" strokeWidth={2} />
+                  First-Login Setup · Set Strong Password &amp; Roll Number
+                </span>
+                <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-accent">
+                  Required to Unlock Desks
+                </span>
+              </div>
+
+              <div className="p-6 space-y-5">
+                <p className="text-sm text-muted">
+                  Welcome to the committee! Replace your temporary password with a strong personal
+                  password (8+ characters with a letter and number/symbol) and confirm your Campus
+                  Roll Number to complete onboarding.
+                </p>
+
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label
+                      htmlFor="setup-roll"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                    >
+                      Campus Roll Number
+                    </label>
+                    <input
+                      id="setup-roll"
+                      type="text"
+                      maxLength={50}
+                      value={setupRoll}
+                      onChange={(e) => setSetupRoll(e.target.value.toUpperCase())}
+                      placeholder="e.g. 26TBSCIT034"
+                      required
+                      className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm uppercase tracking-wider text-fg focus:border-fg"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="setup-new-pw"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                    >
+                      New Strong Password
+                    </label>
+                    <div className="mt-1.5">
+                      <PasswordInput
+                        id="setup-new-pw"
+                        autoComplete="new-password"
+                        placeholder="Min 8 chars + number/symbol"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        required
+                        minLength={8}
+                        maxLength={72}
+                        className="h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="setup-confirm-pw"
+                      className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                    >
+                      Confirm New Password
+                    </label>
+                    <div className="mt-1.5">
+                      <PasswordInput
+                        id="setup-confirm-pw"
+                        autoComplete="new-password"
+                        placeholder="Re-enter strong password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required
+                        minLength={8}
+                        maxLength={72}
+                        className="h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {setupError !== "" ? (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-card border border-accent bg-bg px-3.5 py-2.5 text-xs font-semibold text-accent"
+                  >
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.75} />
+                    <span>{setupError}</span>
+                  </div>
+                ) : null}
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={setupBusy}
+                    className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-[0.18em] text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                  >
+                    <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+                    {setupBusy ? "Saving & Unlocking…" : "Save Password & Complete Onboarding"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          ) : null}
+
+          {/* Optional Email OTP verification banner for standard self-signup students */}
           {needsVerification ? (
             <form
               onSubmit={verifyOtpSubmit}
-              className="border-2 border-accent bg-surface rounded-card shadow-[4px_4px_0px_var(--accent)]"
+              className="border border-line bg-surface rounded-card"
               noValidate
             >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-6 py-3.5">
-                <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
-                  <ShieldAlert className="h-4 w-4" strokeWidth={1.75} />
-                  Verify Campus Email &amp; Roll Number
+                <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-fg">
+                  <Mail className="h-4 w-4 text-accent" strokeWidth={1.75} />
+                  Optional · Verify Campus Email via OTP
                 </span>
                 <button
                   type="button"
@@ -241,13 +430,13 @@ export default function DashboardPage() {
                   className="inline-flex h-8 items-center gap-1.5 rounded-card border border-fg bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
                 >
                   <Mail className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                  {otpBusy === "send" ? "Sending…" : "Send / Resend OTP"}
+                  {otpBusy === "send" ? "Sending…" : "Send OTP"}
                 </button>
               </div>
 
               <div className="p-6">
                 <p className="text-sm text-muted">
-                  Confirm your roll number and enter the 6-digit OTP emailed to{" "}
+                  Confirm your roll number and enter the 6-digit OTP when SMTP is active for{" "}
                   <span className="font-mono font-semibold text-fg">{user.email}</span>.
                 </p>
 
@@ -295,7 +484,7 @@ export default function DashboardPage() {
                     <button
                       type="submit"
                       disabled={otpBusy !== ""}
-                      className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-4 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-50"
+                      className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-4 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] disabled:opacity-50"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={2} />
                       {otpBusy === "verify" ? "Checking…" : "Verify"}
@@ -332,23 +521,35 @@ export default function DashboardPage() {
                 Available Desks
               </p>
 
-              <div className="grid gap-4">
-                <Link
-                  href={user.role === "student" ? "/wallet" : "/events"}
-                  className="group flex items-center justify-between gap-4 border border-fg bg-accent p-5 rounded-card text-accent-fg shadow-[4px_4px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
-                >
-                  <div>
-                    <p className="font-mono text-[10px] uppercase tracking-[0.18em] opacity-85">
-                      Primary Workspace
-                    </p>
-                    <p className="mt-1 font-display text-2xl font-bold tracking-tight">
-                      {user.role === "student" ? "Open wallet" : "Manage events"}
-                    </p>
-                  </div>
-                  <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
-                </Link>
+              {mustChangePassword ? (
+                <div className="border border-dashed border-accent bg-surface p-6 rounded-card text-sm text-muted">
+                  <p className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-accent">
+                    <Lock className="h-4 w-4" strokeWidth={2} />
+                    Workspaces Locked Until Setup Is Complete
+                  </p>
+                  <p className="mt-2">
+                    Finish setting your strong password and Roll Number above to unlock your
+                    Committee Desk, Event Door Scanner, and Student Wallet.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid gap-4">
+                  <Link
+                    href={user.role === "student" ? "/wallet" : "/events"}
+                    className="group flex items-center justify-between gap-4 border border-fg bg-accent p-5 rounded-card text-accent-fg shadow-[4px_4px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none"
+                  >
+                    <div>
+                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] opacity-85">
+                        Primary Workspace
+                      </p>
+                      <p className="mt-1 font-display text-2xl font-bold tracking-tight">
+                        {user.role === "student" ? "Open wallet" : "Manage events"}
+                      </p>
+                    </div>
+                    <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                  </Link>
 
-                {user.role === "organizer" ||
+                  {user.role === "organizer" ||
                   user.role === "admin" ||
                   (user.committees?.length ?? 0) > 0 ? (
                     <Link
@@ -371,58 +572,59 @@ export default function DashboardPage() {
                     </Link>
                   ) : null}
 
-                {user.role === "organizer" || user.role === "admin" || user.can_scan ? (
-                  <Link
-                    href="/scan"
-                    className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
-                  >
-                    <div>
-                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
-                        Gate Operations
-                      </p>
-                      <p className="mt-1 inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight">
-                        <ScanLine className="h-5 w-5 text-accent" strokeWidth={1.75} />
-                        Open door scanner
-                      </p>
-                    </div>
-                    <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
-                  </Link>
-                ) : null}
+                  {user.role === "organizer" || user.role === "admin" || user.can_scan ? (
+                    <Link
+                      href="/scan"
+                      className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
+                    >
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
+                          Gate Operations
+                        </p>
+                        <p className="mt-1 inline-flex items-center gap-2 font-display text-xl font-bold tracking-tight">
+                          <ScanLine className="h-5 w-5 text-accent" strokeWidth={1.75} />
+                          Open door scanner
+                        </p>
+                      </div>
+                      <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                    </Link>
+                  ) : null}
 
-                {user.role === "student" ? (
-                  <Link
-                    href="/apply"
-                    className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
-                  >
-                    <div>
-                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
-                        Role Upgrade
-                      </p>
-                      <p className="mt-1 font-display text-xl font-bold tracking-tight">
-                        Apply to plan events
-                      </p>
-                    </div>
-                    <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
-                  </Link>
-                ) : null}
+                  {user.role === "student" ? (
+                    <Link
+                      href="/apply"
+                      className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
+                    >
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
+                          Role Upgrade
+                        </p>
+                        <p className="mt-1 font-display text-xl font-bold tracking-tight">
+                          Apply to plan events
+                        </p>
+                      </div>
+                      <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                    </Link>
+                  ) : null}
 
-                {user.role === "admin" ? (
-                  <Link
-                    href="/admin"
-                    className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
-                  >
-                    <div>
-                      <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
-                        Super-Admin Queue
-                      </p>
-                      <p className="mt-1 font-display text-xl font-bold tracking-tight">
-                        Review organizer requests
-                      </p>
-                    </div>
-                    <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
-                  </Link>
-                ) : null}
-              </div>
+                  {user.role === "admin" ? (
+                    <Link
+                      href="/admin"
+                      className="group flex items-center justify-between gap-4 border border-fg bg-surface p-5 rounded-card text-fg shadow-[3px_3px_0px_var(--fg)] transition-colors hover:bg-fg hover:text-bg"
+                    >
+                      <div>
+                        <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-muted group-hover:text-bg/70">
+                          Super-Admin Queue
+                        </p>
+                        <p className="mt-1 font-display text-xl font-bold tracking-tight">
+                          Review organizer requests
+                        </p>
+                      </div>
+                      <ArrowUpRight className="h-5 w-5 shrink-0" strokeWidth={1.75} />
+                    </Link>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             <article className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] lg:col-span-6">
@@ -473,7 +675,7 @@ export default function DashboardPage() {
                   <div className="py-4">
                     <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
                       <KeyRound className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
-                      Last Password Reset
+                      Last Password Update
                     </dt>
                     <dd className="mt-1.5 font-mono text-sm font-semibold tabular-nums text-fg">
                       {formatJoined(user.last_password_change_at)}

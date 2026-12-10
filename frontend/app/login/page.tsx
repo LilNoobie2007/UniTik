@@ -41,6 +41,14 @@ export default function LoginPage() {
   }, [mode]);
 
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prefill = new URLSearchParams(window.location.search).get("email");
+    if (prefill && prefill.trim() !== "") {
+      setEmail(prefill.trim().toLowerCase());
+    }
+  }, []);
+
+  useEffect(() => {
     if (authStatus === "authenticated") {
       router.replace("/dashboard");
     }

@@ -28,6 +28,9 @@ export type User = {
   can_scan?: boolean;
   committees?: CommitteeMembershipSummary[];
   created_at: string;
+  must_change_password?: boolean;
+  last_seen_at?: string | null;
+  is_online?: boolean;
 };
 
 export type AuthResponse = {

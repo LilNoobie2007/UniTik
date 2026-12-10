@@ -20,7 +20,7 @@ $rawRoll = isset($body['roll_number']) && is_string($body['roll_number'])
 if (strlen($newPassword) < 8 || strlen($newPassword) > 72) {
     unitik_json(400, ['ok' => false, 'error' => 'New password must be 8–72 characters.']);
 }
-if (preg_match('/[A-Za-z]/', $newPassword) !== 1 || preg_match('/[0-9[^A-Za-z0-9]/', $newPassword) !== 1) {
+if (preg_match('/[A-Za-z]/', $newPassword) !== 1 || preg_match('/[0-9]|[^A-Za-z0-9]/', $newPassword) !== 1) {        
     unitik_json(400, [
         'ok' => false,
         'error' => 'Use a stronger password with at least one letter and one number or symbol.',
