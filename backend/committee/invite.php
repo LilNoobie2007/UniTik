@@ -95,6 +95,38 @@ try {
         unitik_json(403, ['ok' => false, 'error' => $perm['error'] ?? 'Not permitted to add this member.']);
     }
 
+    // Enforce 1-to-1 VCP ownership per department (another active VCP cannot claim an already-assigned dept)
+    if ($rank === 'vcp' && count($cleanDeptIds) > 0) {
+        $vcpPlaceholders = implode(',', array_fill(0, count($cleanDeptIds), '?'));
+        $vcpConflictStmt = $pdo->prepare(
+            "SELECT cd.name AS dept_name, s.full_name AS vcp_name
+             FROM committee_member_departments cmd
+             JOIN committee_members cm ON cm.id = cmd.member_id
+             JOIN students s ON s.id = cm.student_id
+             JOIN committee_departments cd ON cd.id = cmd.department_id
+             WHERE cm.committee_id = ?
+               AND cm.rank = 'vcp'
+               AND cm.status = 'active'
+               AND lower(s.email) <> ?
+               AND cmd.department_id IN ({$vcpPlaceholders})
+             ORDER BY cd.name ASC"
+        );
+        $vcpConflictStmt->execute(array_merge([$committeeId, $email], $cleanDeptIds));
+        $conflicts = $vcpConflictStmt->fetchAll();
+        if (count($conflicts) > 0) {
+            $labels = [];
+            foreach ($conflicts as $cRow) {
+                if (is_array($cRow) && isset($cRow['dept_name'], $cRow['vcp_name'])) {
+                    $labels[] = $cRow['dept_name'] . ' (' . $cRow['vcp_name'] . ')';
+                }
+            }
+            unitik_json(409, [
+                'ok' => false,
+                'error' => 'Already assigned to another VCP: ' . implode(', ', $labels) . '.',
+            ]);
+        }
+    }
+
     // Single query to verify organizer collision + active committee metadata
     $checkStmt = $pdo->prepare(
         "SELECT c.name, c.academic_year, c.status,
