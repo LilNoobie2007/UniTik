@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-2.8_(Committee_OS_&_Geofenced_Attendance)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.9_(PR_College_Blacklisting)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -49,7 +49,7 @@ The Next.js client never communicates directly with the database. All identity i
 | **Milestone 15** | **Committee OS:** Teacher-owned committees, multi-dept VCPs, 7-day PHPMailer invite links, auto-register/promote onboarding, and committee-wide `/scan` | ✔️ |
 | **Milestone 16** | **Umbrella Fest Passes:** Parent/child fest events, single inclusive Master QR per student per fest (`ticket_entitlements`), auto Gate Pass, optional `team_name`, and checkpoint-aware `/scan` | ✔️ |
 | **Milestone 17** | **Dept Schedules & Geofenced Attendance:** Core/Head tasks & meetings plus hybrid GPS Haversine + 4-digit room PIN + manual override attendance | ✔️ |
-| **Milestone 18** | **PR College Blacklisting:** Canonical `colleges` table, OTP-locked `students.college_id`, PR/Core blacklist manager, silent feed filtering, and `403` booking gate | ❌ |
+| **Milestone 18** | **PR College Blacklisting:** Canonical `colleges` table, OTP-locked `students.college_id`, PR/Core blacklist manager, silent feed filtering, and `403` booking gate | ✔️ |
 
 ### Phase 3 — Scale, Analytics & Production Hardening
 | Milestone | Scope & Deliverables | Status |

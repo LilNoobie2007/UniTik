@@ -2,11 +2,28 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { ArrowUpRight, Hash, Lock, Mail, ShieldAlert, Ticket, UserRound } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowUpRight,
+  GraduationCap,
+  Hash,
+  Lock,
+  Mail,
+  Search,
+  ShieldAlert,
+  Ticket,
+  UserRound,
+} from "lucide-react";
 import { ApiError, api, type AuthResponse } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 import { PasswordInput } from "../../components/PasswordInput";
+
+type CollegeOption = {
+  id: string;
+  name: string;
+  short_code: string | null;
+  city: string;
+};
 
 function failureMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
@@ -18,6 +35,10 @@ export default function SignupPage() {
   const { status: authStatus, refresh } = useAuth();
   const [fullName, setFullName] = useState("");
   const [rollNumber, setRollNumber] = useState("");
+  const [colleges, setColleges] = useState<CollegeOption[]>([]);
+  const [collegesLoading, setCollegesLoading] = useState(true);
+  const [collegeSearch, setCollegeSearch] = useState("");
+  const [collegeId, setCollegeId] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -33,6 +54,35 @@ export default function SignupPage() {
     }
   }, [authStatus, router]);
 
+  useEffect(() => {
+    let active = true;
+    async function fetchColleges() {
+      try {
+        const res = await api<{ ok: true; colleges: CollegeOption[] }>("/colleges/list.php");
+        if (active) setColleges(res.colleges);
+      } catch {
+        // Handled cleanly if directory fails to load
+      } finally {
+        if (active) setCollegesLoading(false);
+      }
+    }
+    void fetchColleges();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const filteredColleges = useMemo(() => {
+    const q = collegeSearch.trim().toLowerCase();
+    if (q === "") return colleges;
+    return colleges.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.short_code ?? "").toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q)
+    );
+  }, [colleges, collegeSearch]);
+
   async function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
@@ -46,6 +96,10 @@ export default function SignupPage() {
     }
     if (!/^[A-Z0-9][A-Z0-9/_-]{1,49}$/.test(roll)) {
       setError("Enter a valid campus roll number (2–50 letters/numbers).");
+      return;
+    }
+    if (collegeId === "") {
+      setError("Select your college from the canonical directory.");
       return;
     }
     if (trimmedEmail === "" || trimmedEmail.length > 255 || !trimmedEmail.includes("@")) {
@@ -64,6 +118,7 @@ export default function SignupPage() {
         body: JSON.stringify({
           full_name: name,
           roll_number: roll,
+          college_id: collegeId,
           email: trimmedEmail,
           password,
         }),
@@ -89,8 +144,8 @@ export default function SignupPage() {
         </h1>
 
         <p className="mt-5 max-w-md text-base leading-relaxed text-muted">
-          One pass for lectures and nights. We email a 6-digit OTP after signup so your campus roll
-          number and identity stay verified.
+          One pass for lectures and fests. Your canonical college and campus roll number are locked
+          to your pass on registration so inter-collegiate eligibility stays verified.
         </p>
 
         <dl className="mt-8 max-w-md divide-y divide-line border-y border-line font-mono text-xs">
@@ -99,12 +154,12 @@ export default function SignupPage() {
             <dd className="font-semibold text-fg">Student Wallet</dd>
           </div>
           <div className="flex items-center justify-between py-3">
-            <dt className="uppercase tracking-[0.16em] text-muted">Verification</dt>
-            <dd className="font-semibold text-fg">Roll No. + 6-Digit Email OTP</dd>
+            <dt className="uppercase tracking-[0.16em] text-muted">College Identity</dt>
+            <dd className="font-semibold text-fg">Canonical · Permanently Locked</dd>
           </div>
           <div className="flex items-center justify-between py-3">
-            <dt className="uppercase tracking-[0.16em] text-muted">Organizer Upgrade</dt>
-            <dd className="font-semibold text-fg">Via Campus Review</dd>
+            <dt className="uppercase tracking-[0.16em] text-muted">Verification</dt>
+            <dd className="font-semibold text-fg">Roll No. + 6-Digit Email OTP</dd>
           </div>
         </dl>
       </div>
@@ -167,6 +222,58 @@ export default function SignupPage() {
                   required
                   maxLength={50}
                 />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="college-id"
+                    className="flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                  >
+                    <GraduationCap className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                    Campus College
+                  </label>
+                  <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-accent">
+                    Locked Once Set
+                  </span>
+                </div>
+
+                <div className="relative mt-2">
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                    strokeWidth={1.75}
+                  />
+                  <input
+                    type="text"
+                    value={collegeSearch}
+                    onChange={(event) => setCollegeSearch(event.target.value)}
+                    placeholder="Filter colleges (e.g. KC, HR, Xavier, NM)…"
+                    aria-label="Filter colleges"
+                    className="h-10 w-full rounded-card border border-line bg-bg pl-9 pr-3.5 text-xs text-fg placeholder:text-muted/60 focus:border-fg"
+                  />
+                </div>
+
+                <select
+                  id="college-id"
+                  name="college_id"
+                  value={collegeId}
+                  onChange={(event) => setCollegeId(event.target.value)}
+                  disabled={collegesLoading}
+                  required
+                  className="mt-2 h-12 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-semibold text-fg transition-colors focus:border-fg disabled:opacity-60"
+                >
+                  <option value="">
+                    {collegesLoading
+                      ? "Loading campus directory…"
+                      : `Select your college (${filteredColleges.length} shown)`}
+                  </option>
+                  {filteredColleges.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.short_code ? ` (${c.short_code})` : ""}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

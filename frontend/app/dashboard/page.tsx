@@ -2,18 +2,20 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Building2,
   Calendar,
   CheckCircle2,
+  GraduationCap,
   Hash,
   KeyRound,
   Lock,
   LogOut,
   Mail,
   ScanLine,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Ticket,
@@ -22,6 +24,20 @@ import {
 import { PasswordInput } from "../../components/PasswordInput";
 import { ApiError, api, type User } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
+
+type CollegeOption = {
+  id: string;
+  name: string;
+  short_code: string | null;
+  city: string;
+};
+
+type CollegeLockState = {
+  college_id: string | null;
+  college_name: string | null;
+  college_short_code: string | null;
+  college_locked_at: string | null;
+};
 
 const ROLE_LABEL: Record<User["role"], string> = {
   student: "Student",
@@ -54,6 +70,21 @@ export default function DashboardPage() {
   const [setupError, setSetupError] = useState("");
   const [setupNotice, setSetupNotice] = useState("");
 
+  // Canonical College Lock (for existing/pre-seeded student accounts without college_id)
+  const [collegeLoaded, setCollegeLoaded] = useState(false);
+  const [collegeInfo, setCollegeInfo] = useState<CollegeLockState>({
+    college_id: null,
+    college_name: null,
+    college_short_code: null,
+    college_locked_at: null,
+  });
+  const [colleges, setColleges] = useState<CollegeOption[]>([]);
+  const [collegeSearch, setCollegeSearch] = useState("");
+  const [selectedCollegeId, setSelectedCollegeId] = useState("");
+  const [collegeBusy, setCollegeBusy] = useState(false);
+  const [collegeError, setCollegeError] = useState("");
+  const [collegeNotice, setCollegeNotice] = useState("");
+
   // Optional Email OTP Verification
   const [rollInput, setRollInput] = useState("");
   const [otpInput, setOtpInput] = useState("");
@@ -71,6 +102,51 @@ export default function DashboardPage() {
       setSetupRoll(user.roll_number);
     }
   }, [user?.roll_number]);
+
+  useEffect(() => {
+    if (authStatus !== "authenticated" || user?.role !== "student") {
+      setCollegeLoaded(false);
+      return;
+    }
+
+    let active = true;
+    async function loadCollegeStatus() {
+      try {
+        const res = await api<{ ok: true } & CollegeLockState>("/colleges/lock.php");
+        if (!active) return;
+        setCollegeInfo({
+          college_id: res.college_id,
+          college_name: res.college_name,
+          college_short_code: res.college_short_code,
+          college_locked_at: res.college_locked_at,
+        });
+        if (!res.college_id) {
+          const listRes = await api<{ ok: true; colleges: CollegeOption[] }>("/colleges/list.php");
+          if (active) setColleges(listRes.colleges);
+        }
+      } catch {
+        // Non-blocking on dashboard
+      } finally {
+        if (active) setCollegeLoaded(true);
+      }
+    }
+
+    void loadCollegeStatus();
+    return () => {
+      active = false;
+    };
+  }, [authStatus, user?.id, user?.role]);
+
+  const filteredColleges = useMemo(() => {
+    const q = collegeSearch.trim().toLowerCase();
+    if (q === "") return colleges;
+    return colleges.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.short_code ?? "").toLowerCase().includes(q) ||
+        c.city.toLowerCase().includes(q)
+    );
+  }, [colleges, collegeSearch]);
 
   async function signOut() {
     setLeaving(true);
@@ -99,7 +175,10 @@ export default function DashboardPage() {
       setSetupError("New password must be 8–72 characters.");
       return;
     }
-    if (!/[A-Za-z]/.test(newPassword) || !(/[0-9]/.test(newPassword) || /[^A-Za-z0-9]/.test(newPassword))) {
+    if (
+      !/[A-Za-z]/.test(newPassword) ||
+      !(/[0-9]/.test(newPassword) || /[^A-Za-z0-9]/.test(newPassword))
+    ) {
       setSetupError("Include at least one letter and one number or symbol.");
       return;
     }
@@ -125,6 +204,39 @@ export default function DashboardPage() {
       setSetupError(err instanceof ApiError ? err.message : "Could not complete account setup.");
     } finally {
       setSetupBusy(false);
+    }
+  }
+
+  async function submitCollegeLock(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setCollegeError("");
+    setCollegeNotice("");
+    if (selectedCollegeId === "") {
+      setCollegeError("Select your college from the directory first.");
+      return;
+    }
+
+    setCollegeBusy(true);
+    try {
+      const res = await api<{ ok: true; message: string } & CollegeLockState>(
+        "/colleges/lock.php",
+        {
+          method: "POST",
+          body: JSON.stringify({ college_id: selectedCollegeId }),
+        }
+      );
+      setCollegeInfo({
+        college_id: res.college_id,
+        college_name: res.college_name,
+        college_short_code: res.college_short_code,
+        college_locked_at: res.college_locked_at,
+      });
+      setCollegeNotice(res.message);
+      setSelectedCollegeId("");
+    } catch (err) {
+      setCollegeError(err instanceof ApiError ? err.message : "Could not lock college.");
+    } finally {
+      setCollegeBusy(false);
     }
   }
 
@@ -185,6 +297,8 @@ export default function DashboardPage() {
   }
 
   const mustChangePassword = Boolean(user?.must_change_password);
+  const needsCollegeLock =
+    user?.role === "student" && !mustChangePassword && collegeLoaded && !collegeInfo.college_id;
   const needsVerification = user?.role === "student" && !user.is_verified && !mustChangePassword;
 
   return (
@@ -298,6 +412,16 @@ export default function DashboardPage() {
             </div>
           ) : null}
 
+          {collegeNotice !== "" ? (
+            <div
+              role="status"
+              className="flex items-center gap-2.5 rounded-card border border-stamp bg-surface px-4 py-3 text-sm text-fg"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-stamp" strokeWidth={1.75} />
+              <span>{collegeNotice}</span>
+            </div>
+          ) : null}
+
           {/* OPTION A: Mandatory First-Login Strong Password + Roll Number Gate */}
           {mustChangePassword ? (
             <form
@@ -407,6 +531,96 @@ export default function DashboardPage() {
                     {setupBusy ? "Saving & Unlocking…" : "Save Password & Complete Onboarding"}
                   </button>
                 </div>
+              </div>
+            </form>
+          ) : null}
+
+          {/* One-Time Canonical College Lock Card for Existing / Pre-Seeded Students */}
+          {needsCollegeLock ? (
+            <form
+              onSubmit={submitCollegeLock}
+              className="border-2 border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
+              noValidate
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-6 py-3.5">
+                <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-fg">
+                  <GraduationCap className="h-4 w-4 text-accent" strokeWidth={1.75} />
+                  Confirm &amp; Lock Your Campus College
+                </span>
+                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-accent">
+                  One-Time Lock · Required for Inter-College Fests
+                </span>
+              </div>
+
+              <div className="grid gap-4 p-6 sm:grid-cols-12">
+                <p className="text-sm text-muted sm:col-span-12">
+                  Select your college from the canonical campus directory. Once locked, it cannot be
+                  changed by students.
+                </p>
+
+                <div className="sm:col-span-4">
+                  <label
+                    htmlFor="dash-college-search"
+                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                  >
+                    Filter Directory
+                  </label>
+                  <div className="relative mt-1.5">
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                      strokeWidth={1.75}
+                    />
+                    <input
+                      id="dash-college-search"
+                      type="text"
+                      value={collegeSearch}
+                      onChange={(e) => setCollegeSearch(e.target.value)}
+                      placeholder="Type KC, HR, Xavier…"
+                      className="h-11 w-full rounded-card border border-line bg-bg pl-9 pr-3 text-sm text-fg focus:border-fg"
+                    />
+                  </div>
+                </div>
+
+                <div className="sm:col-span-5">
+                  <label
+                    htmlFor="dash-college-select"
+                    className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                  >
+                    Campus College ({filteredColleges.length})
+                  </label>
+                  <select
+                    id="dash-college-select"
+                    value={selectedCollegeId}
+                    onChange={(e) => setSelectedCollegeId(e.target.value)}
+                    required
+                    className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3 font-mono text-xs font-semibold text-fg focus:border-fg"
+                  >
+                    <option value="">Choose your college…</option>
+                    {filteredColleges.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                        {c.short_code ? ` (${c.short_code})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-end sm:col-span-3">
+                  <button
+                    type="submit"
+                    disabled={collegeBusy || selectedCollegeId === ""}
+                    className="inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-card border border-fg bg-accent px-4 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] disabled:opacity-50"
+                  >
+                    <Lock className="h-3.5 w-3.5" strokeWidth={2} />
+                    {collegeBusy ? "Locking…" : "Lock College"}
+                  </button>
+                </div>
+
+                {collegeError !== "" ? (
+                  <p role="alert" className="font-mono text-xs font-semibold text-accent sm:col-span-12">
+                    {collegeError}
+                  </p>
+                ) : null}
               </div>
             </form>
           ) : null}
@@ -650,15 +864,39 @@ export default function DashboardPage() {
                 </div>
 
                 {user.role === "student" ? (
-                  <div className="py-4">
-                    <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
-                      <Hash className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
-                      Campus Roll Number
-                    </dt>
-                    <dd className="mt-1.5 font-mono text-sm font-semibold tracking-wider text-fg">
-                      {user.roll_number ?? "Not linked yet"}
-                    </dd>
-                  </div>
+                  <>
+                    <div className="py-4">
+                      <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                        <Hash className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                        Campus Roll Number
+                      </dt>
+                      <dd className="mt-1.5 font-mono text-sm font-semibold tracking-wider text-fg">
+                        {user.roll_number ?? "Not linked yet"}
+                      </dd>
+                    </div>
+
+                    <div className="py-4">
+                      <dt className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.18em] text-muted">
+                        <GraduationCap className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                        Campus College
+                      </dt>
+                      <dd className="mt-1.5 flex flex-wrap items-center gap-2 font-mono text-sm font-semibold text-fg">
+                        <span>
+                          {collegeInfo.college_name
+                            ? collegeInfo.college_name
+                            : collegeLoaded
+                              ? "Not locked yet"
+                              : "Checking…"}
+                        </span>
+                        {collegeInfo.college_name ? (
+                          <span className="inline-flex items-center gap-1 border border-stamp px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-stamp">
+                            <Lock className="h-2.5 w-2.5" />
+                            Locked
+                          </span>
+                        ) : null}
+                      </dd>
+                    </div>
+                  </>
                 ) : null}
 
                 <div className="py-4">

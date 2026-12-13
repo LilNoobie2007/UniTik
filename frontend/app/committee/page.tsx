@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldBan,
   ShieldCheck,
   Trash2,
   UserPlus,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import { CommitteeDiagram } from "../../components/CommitteeDiagram";
 import { DepartmentSchedulesPanel } from "../../components/DepartmentSchedulesPanel";
+import { PRBlacklistPanel } from "../../components/PRBlacklistPanel";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -105,7 +107,7 @@ type ShareCredentials = {
   loginUrl: string;
 };
 
-type DeskTab = "org" | "schedules" | "roster" | "departments";
+type DeskTab = "org" | "schedules" | "blacklist" | "roster" | "departments";
 type OrgViewMode = "diagram" | "cards";
 
 const PRESET_16_DEPARTMENTS = [
@@ -227,14 +229,12 @@ export default function CommitteePage() {
     }
   }, []);
 
-  // Initial load
   useEffect(() => {
     if (authStatus === "authenticated" && !mustChangePassword) {
       void loadCommittees(false);
     }
   }, [authStatus, mustChangePassword, loadCommittees]);
 
-  // Hot-loading: instant sync on tab focus, visibility return, BroadcastChannel, and 15s active poll
   useEffect(() => {
     if (authStatus !== "authenticated" || mustChangePassword) return;
 
@@ -537,6 +537,27 @@ export default function CommitteePage() {
     return map;
   }, [activeCommittee]);
 
+  const canManageBlacklist = useMemo(() => {
+    if (!activeCommittee) return false;
+    const role = activeCommittee.my_role;
+    if (role.is_owner || role.rank === "chairperson" || role.rank === "director") {
+      return true;
+    }
+    if (role.rank === "vcp" || role.rank === "head") {
+      return role.department_ids.some((id) => {
+        const deptName = deptById[id]?.name ?? "";
+        return /(^|\b)(pr|public\s+relations?)(\b|$)/i.test(deptName.trim());
+      });
+    }
+    return false;
+  }, [activeCommittee, deptById]);
+
+  useEffect(() => {
+    if (activeTab === "blacklist" && !canManageBlacklist) {
+      setActiveTab("org");
+    }
+  }, [activeTab, canManageBlacklist]);
+
   const chairpersons = useMemo(
     () => (activeCommittee?.members ?? []).filter((m) => m.rank === "chairperson"),
     [activeCommittee]
@@ -730,7 +751,7 @@ export default function CommitteePage() {
             </div>
           ) : null}
 
-          {/* Shareable Pre-Seeded Login Card (Auto-scrolled into view on member creation) */}
+          {/* Shareable Pre-Seeded Login Card */}
           {shareCard !== null ? (
             <div
               ref={shareCardRef}
@@ -1040,6 +1061,20 @@ export default function CommitteePage() {
                     <CalendarClock className="h-3.5 w-3.5" strokeWidth={1.75} />
                     Schedules
                   </button>
+                  {canManageBlacklist ? (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "blacklist"}
+                      onClick={() => setActiveTab("blacklist")}
+                      className={`inline-flex h-9 items-center gap-2 rounded-sm px-4 font-mono text-xs font-bold uppercase tracking-wider ${
+                        activeTab === "blacklist" ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                      }`}
+                    >
+                      <ShieldBan className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                      PR Blacklist
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     role="tab"
@@ -1261,7 +1296,15 @@ export default function CommitteePage() {
                 />
               ) : null}
 
-              {/* TAB 3: ROSTER & ONBOARDING */}
+              {/* TAB 3: PR COLLEGE BLACKLIST (TIC / CP / Dir / PR VCP / PR Head only) */}
+              {activeTab === "blacklist" && canManageBlacklist ? (
+                <PRBlacklistPanel
+                  committeeId={activeCommittee.id}
+                  onActivity={notifyOtherTabs}
+                />
+              ) : null}
+
+              {/* TAB 4: ROSTER & ONBOARDING */}
               {activeTab === "roster" ? (
                 <div className="space-y-8">
                   {activeCommittee.my_role.invitable_ranks.length > 0 ? (
@@ -1582,7 +1625,7 @@ export default function CommitteePage() {
                 </div>
               ) : null}
 
-              {/* TAB 4: DEPARTMENTS */}
+              {/* TAB 5: DEPARTMENTS */}
               {activeTab === "departments" ? (
                 <div className="space-y-6">
                   {activeCommittee.my_role.can_manage_departments ? (
