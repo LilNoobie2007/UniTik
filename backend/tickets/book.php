@@ -132,11 +132,14 @@ try {
     $pdo = db();
     $pdo->beginTransaction();
 
-    // First inspect event metadata to know if we also need to lock a parent Umbrella Fest
+    // Inspect event + parent Umbrella Fest committee links for PR blacklisting and locking
     $metaStmt = $pdo->prepare(
-        'SELECT id, title, event_kind, parent_event_id, team_mode, team_min_size, team_max_size, max_tickets_per_user
-         FROM events
-         WHERE id = :id
+        'SELECT e.id, e.title, e.event_kind, e.parent_event_id, e.committee_id,
+                pe.committee_id AS parent_committee_id,
+                e.team_mode, e.team_min_size, e.team_max_size, e.max_tickets_per_user
+         FROM events e
+         LEFT JOIN events pe ON pe.id = e.parent_event_id
+         WHERE e.id = :id
          LIMIT 1'
     );
     $metaStmt->execute(['id' => $eventId]);
@@ -144,6 +147,60 @@ try {
     if ($meta === false) {
         $pdo->rollBack();
         unitik_json(404, ['ok' => false, 'error' => 'Event not found.']);
+    }
+
+    // Hard 403 PR Blacklist Gate (checks event committee + parent fest committee)
+    $committeeIds = [];
+    if (!empty($meta['committee_id'])) {
+        $committeeIds[] = strtolower((string) $meta['committee_id']);
+    }
+    if (!empty($meta['parent_committee_id'])) {
+        $parentCid = strtolower((string) $meta['parent_committee_id']);
+        if (!in_array($parentCid, $committeeIds, true)) {
+            $committeeIds[] = $parentCid;
+        }
+    }
+
+    if (count($committeeIds) > 0) {
+        $cPlaceholders = implode(', ', array_fill(0, count($committeeIds), '?'));
+        $blStmt = $pdo->prepare(
+            "SELECT
+                st.college_id,
+                EXISTS (
+                    SELECT 1
+                    FROM committee_college_blacklist ccb
+                    WHERE ccb.committee_id IN ({$cPlaceholders})
+                      AND ccb.college_id = st.college_id
+                ) AS is_blacklisted,
+                EXISTS (
+                    SELECT 1
+                    FROM committee_college_blacklist ccb
+                    WHERE ccb.committee_id IN ({$cPlaceholders})
+                ) AS committee_has_blacklist
+             FROM students st
+             WHERE st.id = ?
+             LIMIT 1"
+        );
+        $blStmt->execute(array_merge($committeeIds, $committeeIds, [$student['id']]));
+        $blRow = $blStmt->fetch();
+
+        if (is_array($blRow)) {
+            if (unitik_to_bool($blRow['is_blacklisted'] ?? false)) {
+                $pdo->rollBack();
+                unitik_json(403, [
+                    'ok' => false,
+                    'error' => 'Registrations from your college are currently restricted for this event.',
+                ]);
+            }
+            if (($blRow['college_id'] === null || $blRow['college_id'] === '')
+                && unitik_to_bool($blRow['committee_has_blacklist'] ?? false)) {
+                $pdo->rollBack();
+                unitik_json(403, [
+                    'ok' => false,
+                    'error' => 'Confirm and lock your college on the Dashboard before booking tickets for this event.',
+                ]);
+            }
+        }
     }
 
     $eventKind = (string) ($meta['event_kind'] ?? 'standalone');
@@ -251,7 +308,6 @@ try {
             unitik_json(404, ['ok' => false, 'error' => 'Parent Umbrella Fest was not found.']);
         }
 
-        // Find or create the student's single Master Fest Pass container (tier_id = NULL so seats count only via entitlements)
         $masterStmt = $pdo->prepare(
             'SELECT id
              FROM tickets
@@ -278,7 +334,6 @@ try {
             }
         }
 
-        // Enforce 1 registration per fest/sub-event per student on their Master QR
         $dupStmt = $pdo->prepare(
             'SELECT id FROM ticket_entitlements WHERE ticket_id = :ticket_id AND event_id = :event_id LIMIT 1'
         );
@@ -294,7 +349,6 @@ try {
             ]);
         }
 
-        // Auto Main Gate Pass when registering directly for a sub-event without an existing Gate Pass
         if ($eventKind === 'sub_event') {
             $gateCheck = $pdo->prepare(
                 'SELECT id FROM ticket_entitlements WHERE ticket_id = :ticket_id AND event_id = :fest_id LIMIT 1'
@@ -351,7 +405,6 @@ try {
             }
         }
 
-        // Attach the requested fest gate pass or sub-event entitlement onto the Master QR
         $insEnt = $pdo->prepare(
             'INSERT INTO ticket_entitlements (
                 id, ticket_id, event_id, tier_id, team_name, is_auto_gate, scan_status, granted_at
@@ -367,7 +420,6 @@ try {
             'team_name' => $cleanTeamName,
         ]);
 
-        // Ensure master pass remains active whenever a fresh un-scanned entitlement is added
         $reactivate = $pdo->prepare('UPDATE tickets SET scan_status = FALSE WHERE id = :id');
         $reactivate->execute(['id' => $ticketId]);
     }

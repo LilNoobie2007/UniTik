@@ -13,6 +13,9 @@ $fullName = isset($body['full_name']) && is_string($body['full_name']) ? trim($b
 $rollNumber = isset($body['roll_number']) && is_string($body['roll_number'])
     ? strtoupper(trim($body['roll_number']))
     : '';
+$collegeId = isset($body['college_id']) && is_string($body['college_id'])
+    ? strtolower(trim($body['college_id']))
+    : '';
 $email = isset($body['email']) && is_string($body['email']) ? strtolower(trim($body['email'])) : '';
 $password = isset($body['password']) && is_string($body['password']) ? $body['password'] : '';
 
@@ -23,6 +26,9 @@ if ($fullName === '' || $nameLength > 100) {
 if ($rollNumber === '' || strlen($rollNumber) < 2 || strlen($rollNumber) > 50
     || preg_match('/^[A-Z0-9][A-Z0-9\/_-]{1,49}$/', $rollNumber) !== 1) {
     unitik_json(400, ['ok' => false, 'error' => 'A valid campus roll number is required (2–50 letters/numbers).']);
+}
+if (!unitik_is_uuid($collegeId)) {
+    unitik_json(400, ['ok' => false, 'error' => 'Select your college from the canonical directory.']);
 }
 if ($email === '' || strlen($email) > 255 || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
     unitik_json(400, ['ok' => false, 'error' => 'A valid email is required.']);
@@ -37,16 +43,28 @@ if (isset($body['role']) && $body['role'] !== 'student') {
 
 try {
     $pdo = db();
+
+    $cStmt = $pdo->prepare('SELECT id FROM colleges WHERE id = :id AND is_active = TRUE LIMIT 1');
+    $cStmt->execute(['id' => $collegeId]);
+    if ($cStmt->fetch() === false) {
+        unitik_json(400, ['ok' => false, 'error' => 'Selected college was not found in the directory.']);
+    }
+
     $stmt = $pdo->prepare(
-        'INSERT INTO students (id, full_name, email, password_hash, roll_number, is_verified)
-         VALUES (gen_random_uuid(), :full_name, :email, :password_hash, :roll_number, FALSE)
-         RETURNING id, full_name, email, roll_number, is_verified, last_password_change_at, created_at'
+        'INSERT INTO students (
+            id, full_name, email, password_hash, roll_number, college_id, college_locked_at, is_verified
+         )
+         VALUES (
+            gen_random_uuid(), :full_name, :email, :password_hash, :roll_number, :college_id, CURRENT_TIMESTAMP, FALSE
+         )
+         RETURNING id, full_name, email, roll_number, college_id, college_locked_at, is_verified, last_password_change_at, created_at'
     );
     $stmt->execute([
         'full_name' => $fullName,
         'email' => $email,
         'password_hash' => password_hash($password, PASSWORD_DEFAULT),
         'roll_number' => $rollNumber,
+        'college_id' => $collegeId,
     ]);
     $row = $stmt->fetch();
     if ($row === false) {

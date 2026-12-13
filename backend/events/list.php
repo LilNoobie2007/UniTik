@@ -10,8 +10,9 @@ unitik_require_method('GET');
 
 try {
     $user = unitik_require_user();
+    $pdo = db();
 
-    $stmt = db()->query(
+    $baseSelect =
         'SELECT e.id, e.title, e.description, e.event_date, e.organizer_id,
                 e.image_url, e.max_tickets_per_user, e.committee_id,
                 e.event_kind, e.parent_event_id, e.team_mode, e.team_min_size, e.team_max_size,
@@ -23,9 +24,28 @@ try {
          LEFT JOIN venues v ON v.id = e.venue_id
          LEFT JOIN organizers o ON o.id = e.organizer_id
          LEFT JOIN committees c ON c.id = e.committee_id
-         LEFT JOIN events pe ON pe.id = e.parent_event_id
-         ORDER BY e.event_date ASC NULLS LAST'
-    );
+         LEFT JOIN events pe ON pe.id = e.parent_event_id';
+
+    if ($user['role'] === 'student') {
+        $stmt = $pdo->prepare(
+            $baseSelect .
+            ' WHERE NOT EXISTS (
+                  SELECT 1
+                  FROM students st
+                  JOIN committee_college_blacklist ccb ON ccb.college_id = st.college_id
+                  WHERE st.id = :student_id
+                    AND st.college_id IS NOT NULL
+                    AND (
+                        (e.committee_id IS NOT NULL AND ccb.committee_id = e.committee_id)
+                        OR (pe.committee_id IS NOT NULL AND ccb.committee_id = pe.committee_id)
+                    )
+              )
+              ORDER BY e.event_date ASC NULLS LAST'
+        );
+        $stmt->execute(['student_id' => $user['id']]);
+    } else {
+        $stmt = $pdo->query($baseSelect . ' ORDER BY e.event_date ASC NULLS LAST');
+    }
 
     if ($stmt === false) {
         unitik_json(500, ['ok' => false, 'error' => 'Events could not be loaded.']);
