@@ -348,4 +348,24 @@ CREATE TABLE IF NOT EXISTS public.committee_attendance (
 );
 
 CREATE INDEX IF NOT EXISTS idx_committee_attendance_schedule
-    ON public.committee_attendance (schedule_id);    
+    ON public.committee_attendance (schedule_id);
+
+-- Milestone 17 Polish: Task/Meeting type + 4-Digit Room PIN fallback
+ALTER TABLE public.committee_schedules
+    ADD COLUMN IF NOT EXISTS session_type VARCHAR(20) NOT NULL DEFAULT 'meeting',
+    ADD COLUMN IF NOT EXISTS room_pin VARCHAR(4);
+
+ALTER TABLE public.committee_schedules
+    DROP CONSTRAINT IF EXISTS chk_schedule_type;
+ALTER TABLE public.committee_schedules
+    ADD CONSTRAINT chk_schedule_type CHECK (session_type IN ('meeting', 'task'));
+
+ALTER TABLE public.committee_schedules
+    DROP CONSTRAINT IF EXISTS chk_schedule_room_pin;
+ALTER TABLE public.committee_schedules
+    ADD CONSTRAINT chk_schedule_room_pin CHECK (room_pin IS NULL OR room_pin ~ '^[0-9]{4}$');
+
+ALTER TABLE public.committee_attendance
+    DROP CONSTRAINT IF EXISTS chk_attendance_method;
+ALTER TABLE public.committee_attendance
+    ADD CONSTRAINT chk_attendance_method CHECK (method IN ('geofence', 'pin', 'manual', 'self'));        

@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-2.7_(Umbrella_Fests_&_Teams)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-2.8_(Committee_OS_&_Geofenced_Attendance)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -48,7 +48,7 @@ The Next.js client never communicates directly with the database. All identity i
 | :--- | :--- | :---: |
 | **Milestone 15** | **Committee OS:** Teacher-owned committees, multi-dept VCPs, 7-day PHPMailer invite links, auto-register/promote onboarding, and committee-wide `/scan` | ✔️ |
 | **Milestone 16** | **Umbrella Fest Passes:** Parent/child fest events, single inclusive Master QR per student per fest (`ticket_entitlements`), auto Gate Pass, optional `team_name`, and checkpoint-aware `/scan` | ✔️ |
-| **Milestone 17** | **Dept Schedules & Geofenced Attendance:** Core/Head tasks & meetings plus hybrid GPS Haversine + 4-digit room PIN + manual override attendance | ❌ |
+| **Milestone 17** | **Dept Schedules & Geofenced Attendance:** Core/Head tasks & meetings plus hybrid GPS Haversine + 4-digit room PIN + manual override attendance | ✔️ |
 | **Milestone 18** | **PR College Blacklisting:** Canonical `colleges` table, OTP-locked `students.college_id`, PR/Core blacklist manager, silent feed filtering, and `403` booking gate | ❌ |
 
 ### Phase 3 — Scale, Analytics & Production Hardening
@@ -91,11 +91,11 @@ UniTik/
 │   │   ├── scan/           # Checkpoint-aware live camera and manual cryptographic gate QR scanner
 │   │   ├── signup/         # Student account registration with campus roll number
 │   │   └── wallet/         # Grouped fest discovery, Master Fest QR cards, team booking, email & PNG download
-│   ├── components/         # Shared UI components (Navbar, TicketEventCard)
+│   ├── components/         # Shared UI components (Navbar, TicketEventCard, PasswordInput, CommitteeDiagram DepartmentSchedulesPanel)
 │   ├── lib/                # API fetch wrapper (`api.ts`) and `AuthProvider` (`auth-context.tsx`)
 │   └── scripts/            # Styled local dev stack banner (`banner.mjs`)
 ├── microservices/
-│   ├── engine/             # Python 3.11 + Pillow high-DPI PNG ticket stub compositor (:8001)
+│   ├── engine/             # Modular Python 3.11 + Pillow PNG compositor (app.py, renderer.py, theme.py, helpers.py) (:8001)
 │   └── radar/              # GoLang lock-free atomic gate & booking telemetry service (:8002)
 └── vendor/                 # PHP dependencies (PHPMailer, endroid/qr-code)
 ```

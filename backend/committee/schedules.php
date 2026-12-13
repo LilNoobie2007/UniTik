@@ -60,6 +60,11 @@ function unitik_actor_can_view_schedule(array $actor, ?string $deptId): bool
     return in_array(strtolower($deptId), $actor['department_ids'] ?? [], true);
 }
 
+function unitik_generate_room_pin(): string
+{
+    return (string) random_int(1000, 9999);
+}
+
 /**
  * Hydrates all visible schedules + attendance records for a committee in a single query.
  *
@@ -75,6 +80,7 @@ function unitik_fetch_committee_schedules(PDO $pdo, string $committeeId, array $
             cs.committee_id,
             cs.department_id,
             cd.name AS department_name,
+            cs.session_type,
             cs.title,
             cs.description,
             cs.room_location,
@@ -83,6 +89,7 @@ function unitik_fetch_committee_schedules(PDO $pdo, string $committeeId, array $
             cs.geofence_lat,
             cs.geofence_lng,
             cs.geofence_radius_m,
+            cs.room_pin,
             cs.status,
             cs.created_by_kind,
             cs.created_by_id,
@@ -186,12 +193,16 @@ function unitik_fetch_committee_schedules(PDO $pdo, string $committeeId, array $
         $canCheckIn = $actor['kind'] === 'student'
             && empty($actor['must_change_password'])
             && $windowState === 'open';
+        $rawPin = isset($row['room_pin']) && $row['room_pin'] !== null && trim((string) $row['room_pin']) !== ''
+            ? trim((string) $row['room_pin'])
+            : null;
 
         $schedules[] = [
             'id' => (string) $row['id'],
             'committee_id' => (string) $row['committee_id'],
             'department_id' => $deptId,
             'department_name' => $row['department_name'] !== null ? (string) $row['department_name'] : null,
+            'session_type' => ($row['session_type'] ?? 'meeting') === 'task' ? 'task' : 'meeting',
             'title' => (string) $row['title'],
             'description' => $row['description'] !== null ? (string) $row['description'] : null,
             'room_location' => (string) $row['room_location'],
@@ -201,6 +212,9 @@ function unitik_fetch_committee_schedules(PDO $pdo, string $committeeId, array $
             'geofence_lng' => $row['geofence_lng'] !== null ? (float) $row['geofence_lng'] : null,
             'geofence_radius_m' => (int) ($row['geofence_radius_m'] ?? 150),
             'has_geofence' => $row['geofence_lat'] !== null && $row['geofence_lng'] !== null,
+            'has_pin' => $rawPin !== null,
+            // Only expose the actual 4-digit PIN to actors who can manage this session
+            'room_pin' => $canManage ? $rawPin : null,
             'status' => $rowStatus,
             'window_state' => $windowState,
             'can_manage' => $canManage,
@@ -280,6 +294,13 @@ try {
     }
 
     if ($action === 'create') {
+        $sessionType = isset($body['session_type']) && is_string($body['session_type'])
+            ? strtolower(trim($body['session_type']))
+            : 'meeting';
+        if (!in_array($sessionType, ['meeting', 'task'], true)) {
+            unitik_json(400, ['ok' => false, 'error' => 'session_type must be meeting or task.']);
+        }
+
         $title = isset($body['title']) && is_string($body['title']) ? trim($body['title']) : '';
         $description = isset($body['description']) && is_string($body['description']) ? trim($body['description']) : '';
         $roomLocation = isset($body['room_location']) && is_string($body['room_location']) ? trim($body['room_location']) : '';
@@ -347,15 +368,30 @@ try {
             unitik_json(400, ['ok' => false, 'error' => 'Geofence radius must be between 25m and 5000m.']);
         }
 
+        // Room PIN: enabled by default (auto-generates 4 digits unless custom 4-digit PIN is supplied)
+        $enablePin = !array_key_exists('enable_pin', $body) || unitik_to_bool($body['enable_pin']);
+        $roomPin = null;
+        if ($enablePin) {
+            $customPin = isset($body['room_pin']) && is_string($body['room_pin']) ? trim($body['room_pin']) : '';
+            if ($customPin !== '') {
+                if (preg_match('/^\d{4}$/', $customPin) !== 1) {
+                    unitik_json(400, ['ok' => false, 'error' => 'Custom room PIN must be exactly 4 digits.']);
+                }
+                $roomPin = $customPin;
+            } else {
+                $roomPin = unitik_generate_room_pin();
+            }
+        }
+
         $ins = $pdo->prepare(
             "INSERT INTO committee_schedules (
-                id, committee_id, department_id, title, description, room_location,
-                starts_at, ends_at, geofence_lat, geofence_lng, geofence_radius_m,
+                id, committee_id, department_id, session_type, title, description, room_location,
+                starts_at, ends_at, geofence_lat, geofence_lng, geofence_radius_m, room_pin,
                 status, created_by_kind, created_by_id
              )
              VALUES (
-                gen_random_uuid(), :committee_id, :department_id, :title, :description, :room_location,
-                :starts_at, :ends_at, :geofence_lat, :geofence_lng, :geofence_radius_m,
+                gen_random_uuid(), :committee_id, :department_id, :session_type, :title, :description, :room_location,
+                :starts_at, :ends_at, :geofence_lat, :geofence_lng, :geofence_radius_m, :room_pin,
                 'scheduled', :created_by_kind, :created_by_id
              )
              RETURNING id"
@@ -363,6 +399,7 @@ try {
         $ins->execute([
             'committee_id' => $committeeId,
             'department_id' => $deptId,
+            'session_type' => $sessionType,
             'title' => $title,
             'description' => $description !== '' ? $description : null,
             'room_location' => $roomLocation,
@@ -371,20 +408,22 @@ try {
             'geofence_lat' => $lat,
             'geofence_lng' => $lng,
             'geofence_radius_m' => $radius,
+            'room_pin' => $roomPin,
             'created_by_kind' => $actor['kind'],
             'created_by_id' => $user['id'],
         ]);
 
+        $pinNote = $roomPin !== null ? " Room PIN: {$roomPin}." : '';
         $data = unitik_fetch_committee_schedules($pdo, $committeeId, $actor, $user);
         unitik_json(201, [
             'ok' => true,
-            'message' => 'Session scheduled successfully.',
+            'message' => ucfirst($sessionType) . ' scheduled successfully.' . $pinNote,
             'schedules' => $data['schedules'],
             'permissions' => $data['permissions'],
         ]);
     }
 
-    if ($action === 'cancel' || $action === 'restore' || $action === 'delete') {
+    if ($action === 'cancel' || $action === 'restore' || $action === 'delete' || $action === 'rotate_pin') {
         $scheduleId = isset($body['schedule_id']) && is_string($body['schedule_id'])
             ? strtolower(trim($body['schedule_id']))
             : '';
@@ -413,6 +452,14 @@ try {
             $del = $pdo->prepare('DELETE FROM committee_schedules WHERE id = :id');
             $del->execute(['id' => $scheduleId]);
             $msg = 'Schedule deleted.';
+        } elseif ($action === 'rotate_pin') {
+            $newPin = unitik_generate_room_pin();
+            $upd = $pdo->prepare('UPDATE committee_schedules SET room_pin = :pin WHERE id = :id');
+            $upd->execute([
+                'pin' => $newPin,
+                'id' => $scheduleId,
+            ]);
+            $msg = "Fresh 4-digit Room PIN generated: {$newPin}.";
         } else {
             $nextStatus = $action === 'cancel' ? 'cancelled' : 'scheduled';
             $upd = $pdo->prepare('UPDATE committee_schedules SET status = :status WHERE id = :id');

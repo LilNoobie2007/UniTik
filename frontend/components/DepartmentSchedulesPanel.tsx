@@ -8,6 +8,8 @@ import {
   ClipboardCheck,
   Clock,
   Crosshair,
+  KeyRound,
+  ListTodo,
   MapPin,
   Navigation,
   Plus,
@@ -37,6 +39,7 @@ export type ScheduleCommitteeMember = {
 };
 
 type AttendanceStatus = "present" | "late" | "excused" | "absent";
+type SessionType = "meeting" | "task";
 
 type AttendanceEntry = {
   id: string;
@@ -44,7 +47,7 @@ type AttendanceEntry = {
   full_name: string;
   roll_number: string | null;
   status: AttendanceStatus;
-  method: "geofence" | "manual" | "self";
+  method: "geofence" | "pin" | "manual" | "self";
   distance_m: number | null;
   accuracy_m: number | null;
   checked_in_at: string;
@@ -55,6 +58,7 @@ type ScheduleItem = {
   committee_id: string;
   department_id: string | null;
   department_name: string | null;
+  session_type: SessionType;
   title: string;
   description: string | null;
   room_location: string;
@@ -64,6 +68,8 @@ type ScheduleItem = {
   geofence_lng: number | null;
   geofence_radius_m: number;
   has_geofence: boolean;
+  has_pin: boolean;
+  room_pin: string | null;
   status: "scheduled" | "cancelled" | "completed";
   window_state: "upcoming" | "open" | "ended" | "cancelled";
   can_manage: boolean;
@@ -156,11 +162,11 @@ function requestBrowserPosition(): Promise<GeolocationPosition> {
       resolve,
       (geoErr) => {
         if (geoErr.code === geoErr.PERMISSION_DENIED) {
-          reject(new Error("Location permission denied. Allow GPS access in your browser bar."));
+          reject(new Error("Location permission denied. Allow GPS access or use the 4-digit Room PIN."));
         } else if (geoErr.code === geoErr.POSITION_UNAVAILABLE) {
-          reject(new Error("Location unavailable. Check device GPS/Location settings."));
+          reject(new Error("Location unavailable. Check GPS settings or use the 4-digit Room PIN."));
         } else if (geoErr.code === geoErr.TIMEOUT) {
-          reject(new Error("GPS lock timed out. Try again near a window or on mobile."));
+          reject(new Error("GPS lock timed out. Try again or enter the 4-digit Room PIN."));
         } else {
           reject(new Error("Could not read GPS location."));
         }
@@ -201,10 +207,12 @@ export function DepartmentSchedulesPanel({
   const [notice, setNotice] = useState("");
   const [filter, setFilter] = useState<WindowFilter>("all");
   const [expandedRosterId, setExpandedRosterId] = useState<string | null>(null);
+  const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
 
   // Create form state
   const [showForm, setShowForm] = useState(false);
   const initialWindow = useMemo(() => defaultWindowInputs(), []);
+  const [sessionType, setSessionType] = useState<SessionType>("meeting");
   const [title, setTitle] = useState("");
   const [deptId, setDeptId] = useState("");
   const [roomLocation, setRoomLocation] = useState("");
@@ -214,11 +222,14 @@ export function DepartmentSchedulesPanel({
   const [latInput, setLatInput] = useState("");
   const [lngInput, setLngInput] = useState("");
   const [radiusM, setRadiusM] = useState(150);
+  const [enablePin, setEnablePin] = useState(true);
+  const [customPin, setCustomPin] = useState("");
   const [pinBusy, setPinBusy] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // Row-level busy keys
   const [checkinBusyId, setCheckinBusyId] = useState("");
+  const [pinCheckinBusyId, setPinCheckinBusyId] = useState("");
   const [manageBusyId, setManageBusyId] = useState("");
   const [manualBusyKey, setManualBusyKey] = useState("");
 
@@ -294,9 +305,7 @@ export function DepartmentSchedulesPanel({
       const pos = await requestBrowserPosition();
       setLatInput(pos.coords.latitude.toFixed(6));
       setLngInput(pos.coords.longitude.toFixed(6));
-      setNotice(
-        `GPS room pin captured (±${Math.round(pos.coords.accuracy)}m accuracy).`
-      );
+      setNotice(`GPS room pin captured (±${Math.round(pos.coords.accuracy)}m accuracy).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not capture GPS location.");
     } finally {
@@ -327,6 +336,12 @@ export function DepartmentSchedulesPanel({
       return;
     }
 
+    const trimmedCustomPin = customPin.trim();
+    if (enablePin && trimmedCustomPin !== "" && !/^\d{4}$/.test(trimmedCustomPin)) {
+      setError("Custom Room PIN must be exactly 4 digits (or leave blank to auto-generate).");
+      return;
+    }
+
     setCreating(true);
     try {
       const res = await api<SchedulesResponse>("/committee/schedules.php", {
@@ -335,6 +350,7 @@ export function DepartmentSchedulesPanel({
           action: "create",
           committee_id: committeeId,
           department_id: deptId,
+          session_type: sessionType,
           title: title.trim(),
           description: description.trim(),
           room_location: roomLocation.trim(),
@@ -343,6 +359,8 @@ export function DepartmentSchedulesPanel({
           geofence_lat: trimmedLat !== "" ? Number(trimmedLat) : null,
           geofence_lng: trimmedLng !== "" ? Number(trimmedLng) : null,
           geofence_radius_m: radiusM,
+          enable_pin: enablePin,
+          room_pin: enablePin ? trimmedCustomPin : "",
         }),
       });
       setSchedules(res.schedules);
@@ -350,6 +368,7 @@ export function DepartmentSchedulesPanel({
       setTitle("");
       setRoomLocation("");
       setDescription("");
+      setCustomPin("");
       const nextWin = defaultWindowInputs();
       setStartsAt(nextWin.start);
       setEndsAt(nextWin.end);
@@ -365,7 +384,7 @@ export function DepartmentSchedulesPanel({
 
   async function handleScheduleAction(
     scheduleId: string,
-    action: "cancel" | "restore" | "delete"
+    action: "cancel" | "restore" | "delete" | "rotate_pin"
   ) {
     if (
       action === "delete" &&
@@ -436,6 +455,39 @@ export function DepartmentSchedulesPanel({
     }
   }
 
+  async function handlePinCheckIn(sched: ScheduleItem) {
+    const code = (pinInputs[sched.id] ?? "").trim();
+    if (!/^\d{4}$/.test(code)) {
+      setError("Enter the 4-digit Room PIN announced by your session lead.");
+      return;
+    }
+
+    setError("");
+    setNotice("");
+    setPinCheckinBusyId(sched.id);
+    try {
+      const res = await api<{ ok: true; message: string; attendance: AttendanceEntry }>(
+        "/committee/checkin.php",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            action: "pin",
+            schedule_id: sched.id,
+            pin: code,
+          }),
+        }
+      );
+      setPinInputs((prev) => ({ ...prev, [sched.id]: "" }));
+      setNotice(res.message);
+      await loadSchedules(true);
+      onActivity?.();
+    } catch (err) {
+      setError(failureMessage(err));
+    } finally {
+      setPinCheckinBusyId("");
+    }
+  }
+
   async function handleManualAttendance(
     scheduleId: string,
     studentId: string,
@@ -493,7 +545,7 @@ export function DepartmentSchedulesPanel({
         <div className="flex flex-wrap items-center gap-3">
           <span className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-[0.16em] text-fg">
             <CalendarClock className="h-4 w-4 text-accent" strokeWidth={1.75} />
-            Department Schedules &amp; Geofence Check-In
+            Tasks, Meetings &amp; Hybrid Attendance
           </span>
           {openCount > 0 ? (
             <span className="inline-flex items-center gap-1.5 rounded-sm border border-stamp bg-stamp/10 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-stamp tabular-nums">
@@ -588,7 +640,7 @@ export function DepartmentSchedulesPanel({
         </div>
       ) : null}
 
-      {/* Create Schedule Form (TIC / CP / Dir / VCP / Dept Head) */}
+      {/* Create Schedule Form */}
       {showForm && permissions.can_create ? (
         <form
           onSubmit={handleCreateSchedule}
@@ -597,20 +649,41 @@ export function DepartmentSchedulesPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-bg px-6 py-3.5">
             <span className="inline-flex items-center gap-2 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-fg">
               <MapPin className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-              Schedule Department Session &amp; Room Geofence
+              Schedule Department Meeting / Task
             </span>
             <span className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-              Check-In Opens 30m Before Start
+              Hybrid GPS + 4-Digit Room PIN · Opens 30m Early
             </span>
           </div>
 
           <div className="grid gap-4 p-6 sm:grid-cols-12">
+            {/* Session Type Toggle */}
+            <div className="sm:col-span-3">
+              <span className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted">
+                Entry Type
+              </span>
+              <div className="mt-1.5 grid grid-cols-2 rounded-card border border-line bg-bg p-1">
+                {(["meeting", "task"] as const).map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => setSessionType(t)}
+                    className={`h-9 rounded-sm font-mono text-[11px] font-bold uppercase tracking-wider transition-colors ${
+                      sessionType === t ? "bg-fg text-bg" : "text-muted hover:text-fg"
+                    }`}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="sm:col-span-5">
               <label
                 htmlFor="sched-title"
                 className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
               >
-                Session Title
+                {sessionType === "task" ? "Task Title" : "Meeting Title"}
               </label>
               <input
                 id="sched-title"
@@ -618,7 +691,11 @@ export function DepartmentSchedulesPanel({
                 maxLength={140}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Technicals Stage Rigging Sync"
+                placeholder={
+                  sessionType === "task"
+                    ? "e.g. Stage Rigging & Cable Setup"
+                    : "e.g. Technicals Pre-Fest Sync"
+                }
                 required
                 className="mt-1.5 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg focus:border-fg"
               />
@@ -648,7 +725,7 @@ export function DepartmentSchedulesPanel({
               </select>
             </div>
 
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-4">
               <label
                 htmlFor="sched-room"
                 className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
@@ -667,7 +744,7 @@ export function DepartmentSchedulesPanel({
               />
             </div>
 
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-4">
               <label
                 htmlFor="sched-start"
                 className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
@@ -684,7 +761,7 @@ export function DepartmentSchedulesPanel({
               />
             </div>
 
-            <div className="sm:col-span-6">
+            <div className="sm:col-span-4">
               <label
                 htmlFor="sched-end"
                 className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
@@ -701,16 +778,15 @@ export function DepartmentSchedulesPanel({
               />
             </div>
 
-            {/* GPS Geofence Pinning Block */}
-            <div className="rounded-card border border-dashed border-fg bg-bg p-4 sm:col-span-12">
+            {/* GPS Geofence + 4-Digit Room PIN Block */}
+            <div className="rounded-card border border-dashed border-fg bg-bg p-4 sm:col-span-12 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-fg">
-                    Room GPS Geofence (Optional)
+                    1. Room GPS Geofence (Optional)
                   </p>
                   <p className="mt-0.5 text-xs text-muted">
-                    Pin the room&apos;s GPS coordinates to verify members are physically within the
-                    allowed radius on check-in.
+                    Pin the room&apos;s GPS coordinates to verify members are within the radius.
                   </p>
                 </div>
 
@@ -740,7 +816,7 @@ export function DepartmentSchedulesPanel({
                 </div>
               </div>
 
-              <div className="mt-3 grid gap-3 sm:grid-cols-12">
+              <div className="grid gap-3 sm:grid-cols-12">
                 <div className="sm:col-span-4">
                   <label
                     htmlFor="sched-lat"
@@ -797,6 +873,40 @@ export function DepartmentSchedulesPanel({
                   </div>
                 </div>
               </div>
+
+              {/* 4-Digit Room PIN Fallback Config */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-dashed border-line pt-4">
+                <label className="inline-flex cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={enablePin}
+                    onChange={(e) => setEnablePin(e.target.checked)}
+                    className="h-4 w-4 accent-accent"
+                  />
+                  <span>
+                    <span className="block font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-fg">
+                      2. Enable 4-Digit Room PIN Fallback
+                    </span>
+                    <span className="block text-xs text-muted">
+                      Auto-generates a 4-digit code to write on the board when indoor GPS drifts.
+                    </span>
+                  </span>
+                </label>
+
+                {enablePin ? (
+                  <div className="w-full sm:w-48">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={customPin}
+                      onChange={(e) => setCustomPin(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                      placeholder="Auto 4-digit PIN"
+                      className="h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-xs tracking-[0.25em] text-fg placeholder:tracking-normal focus:border-fg"
+                    />
+                  </div>
+                ) : null}
+              </div>
             </div>
 
             <div className="sm:col-span-12">
@@ -804,13 +914,13 @@ export function DepartmentSchedulesPanel({
                 htmlFor="sched-desc"
                 className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
               >
-                Agenda / Notes (Optional)
+                Agenda / Task Checklist (Optional)
               </label>
               <textarea
                 id="sched-desc"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="What to bring, room prep tasks, or checklist…"
+                placeholder="What to bring, deliverables, or room prep tasks…"
                 className="mt-1.5 min-h-20 w-full rounded-card border border-line bg-bg px-3.5 py-2.5 text-sm text-fg focus:border-fg"
               />
             </div>
@@ -822,7 +932,11 @@ export function DepartmentSchedulesPanel({
                 className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] disabled:opacity-60"
               >
                 <CalendarClock className="h-4 w-4" strokeWidth={1.75} />
-                {creating ? "Scheduling…" : "Create Session"}
+                {creating
+                  ? "Scheduling…"
+                  : sessionType === "task"
+                    ? "Create Task"
+                    : "Create Meeting"}
               </button>
             </div>
           </div>
@@ -842,8 +956,8 @@ export function DepartmentSchedulesPanel({
           </p>
           <p className="mt-1.5 text-sm text-muted">
             {permissions.can_create
-              ? 'Click "New Session" above to schedule a meeting or rehearsal with GPS room check-in.'
-              : "Sessions scheduled by your Department Head, VCP, or Core leads will appear here."}
+              ? 'Click "New Session" above to schedule a meeting or department task with hybrid GPS + Room PIN attendance.'
+              : "Meetings and tasks scheduled by your Department Head, VCP, or Core leads will appear here."}
           </p>
         </div>
       ) : (
@@ -857,6 +971,7 @@ export function DepartmentSchedulesPanel({
               attendanceByStudent.set(entry.student_id.toLowerCase(), entry);
             }
             const eligible = sched.can_manage ? eligibleMembersFor(sched) : [];
+            const pinCodeInput = pinInputs[sched.id] ?? "";
 
             return (
               <article
@@ -890,6 +1005,15 @@ export function DepartmentSchedulesPanel({
                             : sched.window_state.toUpperCase()}
                         </span>
 
+                        <span className="inline-flex items-center gap-1 border border-fg bg-fg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-bg">
+                          {sched.session_type === "task" ? (
+                            <ListTodo className="h-3 w-3 text-accent" strokeWidth={2} />
+                          ) : (
+                            <CalendarClock className="h-3 w-3 text-accent" strokeWidth={2} />
+                          )}
+                          {sched.session_type}
+                        </span>
+
                         <span className="border border-line bg-bg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-fg">
                           {sched.department_name ?? "Committee-Wide"}
                         </span>
@@ -897,8 +1021,9 @@ export function DepartmentSchedulesPanel({
                         <span className="inline-flex items-center gap-1 border border-line bg-bg px-2 py-0.5 font-mono text-[10px] font-semibold text-muted">
                           <MapPin className="h-3 w-3 text-accent" strokeWidth={1.75} />
                           {sched.has_geofence
-                            ? `GPS Geofence · ${sched.geofence_radius_m}m`
+                            ? `GPS ${sched.geofence_radius_m}m`
                             : "Open Check-In"}
+                          {sched.has_pin ? " · PIN Ready" : ""}
                         </span>
                       </div>
 
@@ -925,11 +1050,31 @@ export function DepartmentSchedulesPanel({
                       {sched.description ? (
                         <p className="max-w-2xl pt-1 text-sm text-muted">{sched.description}</p>
                       ) : null}
+
+                      {/* Lead-Only Room PIN Display + Rotate */}
+                      {sched.can_manage && sched.room_pin ? (
+                        <div className="inline-flex flex-wrap items-center gap-2.5 pt-1">
+                          <span className="inline-flex items-center gap-2 rounded-card border-2 border-fg bg-bg px-3 py-1 font-mono text-xs font-bold text-fg">
+                            <KeyRound className="h-3.5 w-3.5 text-accent" strokeWidth={2} />
+                            ROOM PIN:
+                            <span className="tracking-[0.25em] text-accent">{sched.room_pin}</span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={manageBusyId === sched.id}
+                            onClick={() => void handleScheduleAction(sched.id, "rotate_pin")}
+                            className="inline-flex h-8 items-center gap-1 rounded-card border border-line bg-surface px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-muted hover:border-fg hover:text-fg disabled:opacity-50"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Rotate PIN
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
 
                     {/* Right Action Column */}
-                    <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-end">
-                      {/* Student Self Check-In */}
+                    <div className="flex flex-wrap items-center gap-2.5 lg:flex-col lg:items-end">
+                      {/* Student Self Check-In (GPS + 4-Digit Room PIN Fallback) */}
                       {sched.my_attendance ? (
                         <div
                           className={`inline-flex items-center gap-2 rounded-card border px-3.5 py-2 font-mono text-xs font-bold uppercase ${statusPillClasses(
@@ -939,28 +1084,65 @@ export function DepartmentSchedulesPanel({
                           <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
                           <span>
                             {sched.my_attendance.status}
-                            {sched.my_attendance.distance_m !== null
-                              ? ` · ${sched.my_attendance.distance_m}m`
-                              : ""}{" "}
+                            {sched.my_attendance.method === "pin"
+                              ? " · PIN"
+                              : sched.my_attendance.distance_m !== null
+                                ? ` · ${sched.my_attendance.distance_m}m`
+                                : ""}{" "}
                             · {formatTime(sched.my_attendance.checked_in_at)}
                           </span>
                         </div>
                       ) : sched.can_checkin ? (
-                        <button
-                          type="button"
-                          disabled={checkinBusyId === sched.id}
-                          onClick={() => void handleGeofenceCheckIn(sched)}
-                          className="inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-5 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
-                        >
-                          <Navigation className="h-3.5 w-3.5" strokeWidth={2} />
-                          {checkinBusyId === sched.id
-                            ? sched.has_geofence
-                              ? "Verifying GPS…"
-                              : "Checking In…"
-                            : sched.has_geofence
-                              ? "GPS Check In"
-                              : "Check In Now"}
-                        </button>
+                        <div className="flex flex-col items-stretch gap-2 sm:items-end">
+                          <button
+                            type="button"
+                            disabled={checkinBusyId === sched.id || pinCheckinBusyId === sched.id}
+                            onClick={() => void handleGeofenceCheckIn(sched)}
+                            className="inline-flex h-11 items-center justify-center gap-2 rounded-card border border-fg bg-accent px-5 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                          >
+                            <Navigation className="h-3.5 w-3.5" strokeWidth={2} />
+                            {checkinBusyId === sched.id
+                              ? sched.has_geofence
+                                ? "Verifying GPS…"
+                                : "Checking In…"
+                              : sched.has_geofence
+                                ? "GPS Check In"
+                                : "Check In Now"}
+                          </button>
+
+                          {sched.has_pin ? (
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={pinCodeInput}
+                                onChange={(e) =>
+                                  setPinInputs((prev) => ({
+                                    ...prev,
+                                    [sched.id]: e.target.value.replace(/\D/g, "").slice(0, 4),
+                                  }))
+                                }
+                                placeholder="4-digit PIN"
+                                aria-label={`4-digit Room PIN for ${sched.title}`}
+                                className="h-9 w-28 rounded-card border border-fg bg-bg px-2.5 text-center font-mono text-xs font-bold tracking-[0.22em] text-fg placeholder:tracking-normal"
+                              />
+                              <button
+                                type="button"
+                                disabled={
+                                  pinCheckinBusyId === sched.id ||
+                                  checkinBusyId === sched.id ||
+                                  pinCodeInput.length !== 4
+                                }
+                                onClick={() => void handlePinCheckIn(sched)}
+                                className="inline-flex h-9 items-center gap-1 rounded-card border border-fg bg-surface px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-50"
+                              >
+                                <KeyRound className="h-3 w-3 text-accent" strokeWidth={2} />
+                                {pinCheckinBusyId === sched.id ? "Checking…" : "PIN Check In"}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
                       ) : null}
 
                       {/* Manager Controls */}

@@ -58,7 +58,7 @@ try {
 
     $sStmt = $pdo->prepare(
         'SELECT id, committee_id, department_id, title, room_location,
-                starts_at, ends_at, geofence_lat, geofence_lng, geofence_radius_m, status
+                starts_at, ends_at, geofence_lat, geofence_lng, geofence_radius_m, room_pin, status
          FROM committee_schedules
          WHERE id = :id
          LIMIT 1'
@@ -80,8 +80,8 @@ try {
         unitik_json(403, ['ok' => false, 'error' => 'Complete your first-login password setup first.']);
     }
 
-    // 1. SELF GEOFENCE CHECK-IN
-    if ($action === 'geofence') {
+    // 1. SELF CHECK-IN (HYBRID: GPS GEOFENCE OR 4-DIGIT ROOM PIN)
+    if ($action === 'geofence' || $action === 'pin') {
         if ($actor['kind'] !== 'student') {
             unitik_json(400, ['ok' => false, 'error' => 'Only student committee members check in here; use manual roster controls to mark attendance.']);
         }
@@ -89,7 +89,6 @@ try {
             unitik_json(400, ['ok' => false, 'error' => 'Check-in is closed because this session was cancelled.']);
         }
 
-        // Verify department eligibility (core leads/committee-wide always eligible)
         $rank = (string) ($actor['rank'] ?? '');
         $isCoreWide = $rank === 'chairperson' || $rank === 'director';
         if ($deptId !== null && !$isCoreWide && !in_array($deptId, $actor['department_ids'] ?? [], true)) {
@@ -107,7 +106,6 @@ try {
             unitik_json(400, ['ok' => false, 'error' => 'This session has ended. Ask your Department Head for a manual attendance update.']);
         }
 
-        $hasGeofence = $schedule['geofence_lat'] !== null && $schedule['geofence_lng'] !== null;
         $userLat = null;
         $userLng = null;
         $distanceM = null;
@@ -116,32 +114,58 @@ try {
             : null;
         $method = 'self';
 
-        if ($hasGeofence) {
-            if (!isset($body['lat'], $body['lng']) || !is_numeric($body['lat']) || !is_numeric($body['lng'])) {
-                unitik_json(400, ['ok' => false, 'error' => 'Enable GPS location access to check into this geofenced room.']);
+        if ($action === 'pin') {
+            // Strict per-session rate limit to prevent 4-digit PIN brute-forcing
+            unitik_rate_limit('committee_pin_attempt', 8, 300, $user['id'] . '|' . $scheduleId);
+
+            $storedPin = isset($schedule['room_pin']) && $schedule['room_pin'] !== null
+                ? trim((string) $schedule['room_pin'])
+                : '';
+            if ($storedPin === '') {
+                unitik_json(400, ['ok' => false, 'error' => 'Room PIN check-in is not enabled for this session. Use GPS check-in instead.']);
             }
 
-            $userLat = (float) $body['lat'];
-            $userLng = (float) $body['lng'];
-            if ($userLat < -90 || $userLat > 90 || $userLng < -180 || $userLng > 180) {
-                unitik_json(400, ['ok' => false, 'error' => 'Invalid GPS coordinates received.']);
+            $submittedPin = isset($body['pin']) && is_string($body['pin']) ? trim($body['pin']) : '';
+            if (preg_match('/^\d{4}$/', $submittedPin) !== 1) {
+                unitik_json(400, ['ok' => false, 'error' => 'Enter the 4-digit Room PIN shared by your session lead.']);
+            }
+            if (!hash_equals($storedPin, $submittedPin)) {
+                unitik_json(403, ['ok' => false, 'error' => 'Incorrect 4-digit Room PIN. Confirm the code on the board or ask your lead.']);
             }
 
-            $targetLat = (float) $schedule['geofence_lat'];
-            $targetLng = (float) $schedule['geofence_lng'];
-            $radiusM = (int) ($schedule['geofence_radius_m'] ?? 150);
-            $distanceM = (int) round(unitik_haversine_meters($userLat, $userLng, $targetLat, $targetLng));
+            $method = 'pin';
+        } else {
+            $hasGeofence = $schedule['geofence_lat'] !== null && $schedule['geofence_lng'] !== null;
+            if ($hasGeofence) {
+                if (!isset($body['lat'], $body['lng']) || !is_numeric($body['lat']) || !is_numeric($body['lng'])) {
+                    unitik_json(400, ['ok' => false, 'error' => 'Enable GPS location access or use the 4-digit Room PIN fallback.']);
+                }
 
-            if ($distanceM > $radiusM) {
-                unitik_json(403, [
-                    'ok' => false,
-                    'error' => "Outside room geofence: you are {$distanceM}m away from {$schedule['room_location']} (allowed: {$radiusM}m).",
-                    'distance_m' => $distanceM,
-                    'radius_m' => $radiusM,
-                ]);
+                $userLat = (float) $body['lat'];
+                $userLng = (float) $body['lng'];
+                if ($userLat < -90 || $userLat > 90 || $userLng < -180 || $userLng > 180) {
+                    unitik_json(400, ['ok' => false, 'error' => 'Invalid GPS coordinates received.']);
+                }
+
+                $targetLat = (float) $schedule['geofence_lat'];
+                $targetLng = (float) $schedule['geofence_lng'];
+                $radiusM = (int) ($schedule['geofence_radius_m'] ?? 150);
+                $distanceM = (int) round(unitik_haversine_meters($userLat, $userLng, $targetLat, $targetLng));
+
+                if ($distanceM > $radiusM) {
+                    $pinHint = !empty($schedule['room_pin'])
+                        ? ' If indoor GPS drifted, enter the 4-digit Room PIN instead.'
+                        : '';
+                    unitik_json(403, [
+                        'ok' => false,
+                        'error' => "Outside room geofence: you are {$distanceM}m away from {$schedule['room_location']} (allowed: {$radiusM}m).{$pinHint}",
+                        'distance_m' => $distanceM,
+                        'radius_m' => $radiusM,
+                    ]);
+                }
+
+                $method = 'geofence';
             }
-
-            $method = 'geofence';
         }
 
         // Present up to 15 minutes past start time, Late thereafter
@@ -183,10 +207,13 @@ try {
         $touch = $pdo->prepare('UPDATE students SET last_seen_at = CURRENT_TIMESTAMP WHERE id = :id');
         $touch->execute(['id' => $user['id']]);
 
-        $distMsg = $distanceM !== null ? " ({$distanceM}m from {$schedule['room_location']})" : '';
+        $detailMsg = $method === 'pin'
+            ? " via Room PIN at {$schedule['room_location']}"
+            : ($distanceM !== null ? " ({$distanceM}m from {$schedule['room_location']})" : '');
+
         unitik_json(200, [
             'ok' => true,
-            'message' => 'Checked in as ' . strtoupper($attStatus) . $distMsg . '.',
+            'message' => 'Checked in as ' . strtoupper($attStatus) . $detailMsg . '.',
             'attendance' => [
                 'id' => (string) ($saved['id'] ?? ''),
                 'student_id' => (string) $user['id'],
@@ -221,7 +248,6 @@ try {
             unitik_json(400, ['ok' => false, 'error' => 'Invalid attendance status.']);
         }
 
-        // Verify target student is an active member of this committee (and department if scoped)
         $mCheck = $pdo->prepare(
             "SELECT s.full_name, s.roll_number, cm.rank,
                     EXISTS(
