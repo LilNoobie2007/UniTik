@@ -48,7 +48,13 @@ try {
         $tickets[] = unitik_ticket_payload($row, $entitlementsMap[$tid] ?? []);
     }
 
-    unitik_json(200, ['ok' => true, 'tickets' => $tickets]);
+    $waitlist = unitik_fetch_student_waitlist($pdo, $student['id']);
+
+    unitik_json(200, [
+        'ok' => true,
+        'tickets' => $tickets,
+        'waitlist' => $waitlist,
+    ]);
 } catch (PDOException) {
     unitik_json(500, ['ok' => false, 'error' => 'Tickets could not be loaded.']);
 } catch (RuntimeException) {
