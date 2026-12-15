@@ -1,6 +1,6 @@
 # 🎟️ UniTik — Campus Event & Ticketing Management System
 
-![Version](https://img.shields.io/badge/Version-3.0_(Cancellation_&_FIFO_Waitlist)-ff003c?style=for-the-badge)
+![Version](https://img.shields.io/badge/Version-3.1_(Discovery_Search_&_View_Analytics)-ff003c?style=for-the-badge)
 ![PHP](https://img.shields.io/badge/PHP_8.2-777BB4?style=for-the-badge&logo=php&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-000000?style=for-the-badge&logo=next.js&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=for-the-badge&logo=postgresql&logoColor=white)
@@ -54,8 +54,8 @@ The Next.js client never communicates directly with the database. All identity i
 ### Phase 3 — Scale, Analytics & Production Hardening
 | Milestone | Scope & Deliverables | Status |
 | :--- | :--- | :---: |
-| **Milestone 19** | Student ticket cancellation, atomic seat release back to `ticket_tiers`, and automated FIFO waitlist promotion | ❌ |
-| **Milestone 20** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ❌ |
+| **Milestone 19** | Student ticket cancellation, atomic seat release back to `ticket_tiers`, and automated FIFO waitlist promotion | ✔️ |
+| **Milestone 20** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ✔️ |
 | **Milestone 21** | Organizer live event analytics dashboard with tier revenue, check-in conversion rates, and CSV/PDF attendee roster export | ❌ |
 | **Milestone 22** | Booking device fingerprinting (`booking_device`), `fraud_risk_score` heuristics, and suspicious activity flags on `/admin` | ❌ |
 | **Milestone 23** | Offline-capable gate scanner queue with IndexedDB sync for spotty campus Wi-Fi plus audio/haptic scan feedback | ❌ |
@@ -91,7 +91,7 @@ UniTik/
 │   │   ├── scan/           # Checkpoint-aware live camera and manual cryptographic gate QR scanner
 │   │   ├── signup/         # Student account registration with campus roll number
 │   │   └── wallet/         # Grouped fest discovery, Master Fest QR cards, team booking, email & PNG download
-│   ├── components/         # Shared UI components (Navbar, TicketEventCard, PasswordInput, CommitteeDiagram DepartmentSchedulesPanel)
+│   ├── components/         # Shared UI components (Navbar, TicketEventCard, PasswordInput, CommitteeDiagram, EventDiscoveryBar, DepartmentSchedulesPanel)
 │   ├── lib/                # API fetch wrapper (`api.ts`) and `AuthProvider` (`auth-context.tsx`)
 │   └── scripts/            # Styled local dev stack banner (`banner.mjs`)
 ├── microservices/

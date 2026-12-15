@@ -9,6 +9,7 @@ import {
   Clock,
   Download,
   Expand,
+  Eye,
   Hourglass,
   Layers,
   Lock,
@@ -21,6 +22,11 @@ import {
   Users,
   X,
 } from "lucide-react";
+import {
+  EventDiscoveryBar,
+  type DiscoverySort,
+  type DiscoveryWhen,
+} from "../../components/EventDiscoveryBar";
 import {
   formatTeamRange,
   formatTierPrice,
@@ -55,9 +61,17 @@ type CampusEvent = {
   sold_count?: number;
   remaining_seats?: number;
   max_tickets_per_user?: number;
+  category_tags?: string[];
+  page_views?: number;
   organizer_name: string;
   can_manage: boolean;
   tiers?: TicketTier[];
+};
+
+type EventsListResponse = {
+  ok: true;
+  events: CampusEvent[];
+  available_tags?: string[];
 };
 
 type Entitlement = {
@@ -203,6 +217,21 @@ function applyTierSnapshot(
   });
 }
 
+function mergeTags(existing: string[], incoming: string[] | undefined): string[] {
+  if (!incoming || incoming.length === 0) return existing;
+  const map = new Map<string, string>();
+  for (const t of existing) {
+    map.set(t.toLowerCase(), t);
+  }
+  for (const t of incoming) {
+    const clean = t.trim();
+    if (clean !== "" && !map.has(clean.toLowerCase())) {
+      map.set(clean.toLowerCase(), clean);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+}
+
 function broadcastWalletSync() {
   if (typeof BroadcastChannel !== "undefined") {
     const ch = new BroadcastChannel("unitik-sync");
@@ -211,13 +240,38 @@ function broadcastWalletSync() {
   }
 }
 
+function buildEventsQuery(filters: {
+  q: string;
+  tag: string;
+  when: DiscoveryWhen;
+  sort: DiscoverySort;
+}): string {
+  const params = new URLSearchParams();
+  if (filters.q.trim() !== "") params.set("q", filters.q.trim());
+  if (filters.tag !== "") params.set("tag", filters.tag);
+  if (filters.when !== "all") params.set("when", filters.when);
+  if (filters.sort !== "date_asc") params.set("sort", filters.sort);
+  const qs = params.toString();
+  return qs !== "" ? `/events/list.php?${qs}` : "/events/list.php";
+}
+
 export default function WalletPage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [events, setEvents] = useState<CampusEvent[]>([]);
+  const [allTags, setAllTags] = useState<string[]>([]);
   const [tickets, setTickets] = useState<Pass[]>([]);
   const [waitlist, setWaitlist] = useState<WaitlistItem[]>([]);
   const [selectedTiers, setSelectedTiers] = useState<Record<string, string>>({});
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
+
+  // Milestone 20 Discovery Filters
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [selectedTag, setSelectedTag] = useState("");
+  const [whenFilter, setWhenFilter] = useState<DiscoveryWhen>("all");
+  const [sortBy, setSortBy] = useState<DiscoverySort>("date_asc");
+  const [feedLoading, setFeedLoading] = useState(false);
+
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
@@ -228,13 +282,105 @@ export default function WalletPage() {
   const [emailingCode, setEmailingCode] = useState("");
   const [downloadingCode, setDownloadingCode] = useState("");
   const [activePass, setActivePass] = useState<Pass | null>(null);
+
   const syncInFlightRef = useRef(false);
   const eventsSyncInFlightRef = useRef(false);
+  const hasMountedFilterRef = useRef(false);
+  const filterRef = useRef({
+    q: "",
+    tag: "",
+    when: "all" as DiscoveryWhen,
+    sort: "date_asc" as DiscoverySort,
+  });
+
+  // Debounced page_views tracking refs
+  const feedContainerRef = useRef<HTMLDivElement | null>(null);
+  const sentViewIdsRef = useRef<Set<string>>(new Set());
+  const pendingViewIdsRef = useRef<Set<string>>(new Set());
+  const viewTimerRef = useRef<number | null>(null);
 
   const mustChangePassword = Boolean(user?.must_change_password);
 
   useEffect(() => {
     document.title = "Wallet · UniTik";
+  }, []);
+
+  // Debounce search input (280ms) before hitting /events/list.php
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    filterRef.current = {
+      q: debouncedSearch,
+      tag: selectedTag,
+      when: whenFilter,
+      sort: sortBy,
+    };
+  }, [debouncedSearch, selectedTag, whenFilter, sortBy]);
+
+  const flushViewQueue = useCallback(async () => {
+    const batch = Array.from(pendingViewIdsRef.current).slice(0, 12);
+    if (batch.length === 0) return;
+
+    for (const id of batch) {
+      pendingViewIdsRef.current.delete(id);
+      sentViewIdsRef.current.add(id);
+    }
+
+    try {
+      const res = await api<{
+        ok: true;
+        incremented: string[];
+        views: Record<string, number>;
+      }>("/events/view.php", {
+        method: "POST",
+        body: JSON.stringify({ event_ids: batch }),
+      });
+
+      if (res.views && Object.keys(res.views).length > 0) {
+        setEvents((prev) =>
+          prev.map((ev) => {
+            const updated = res.views[ev.id.toLowerCase()];
+            return typeof updated === "number" ? { ...ev, page_views: updated } : ev;
+          })
+        );
+      }
+    } catch {
+      // Analytics failures never interrupt booking or discovery
+    }
+  }, []);
+
+  const queueEventView = useCallback(
+    (eventId: string) => {
+      const normalized = eventId.toLowerCase();
+      if (
+        sentViewIdsRef.current.has(normalized) ||
+        pendingViewIdsRef.current.has(normalized)
+      ) {
+        return;
+      }
+      pendingViewIdsRef.current.add(normalized);
+      if (viewTimerRef.current !== null) {
+        window.clearTimeout(viewTimerRef.current);
+      }
+      viewTimerRef.current = window.setTimeout(() => {
+        viewTimerRef.current = null;
+        void flushViewQueue();
+      }, 1200);
+    },
+    [flushViewQueue]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (viewTimerRef.current !== null) {
+        window.clearTimeout(viewTimerRef.current);
+      }
+    };
   }, []);
 
   const syncTickets = useCallback(async () => {
@@ -262,12 +408,14 @@ export default function WalletPage() {
     }
   }, []);
 
-  const syncEvents = useCallback(async () => {
+  const syncEvents = useCallback(async (showSpinner = false) => {
     if (eventsSyncInFlightRef.current) return;
     eventsSyncInFlightRef.current = true;
+    if (showSpinner) setFeedLoading(true);
     try {
-      const eventRes = await api<{ ok: true; events: CampusEvent[] }>("/events/list.php");
+      const eventRes = await api<EventsListResponse>(buildEventsQuery(filterRef.current));
       setEvents(eventRes.events);
+      setAllTags((prev) => mergeTags(prev, eventRes.available_tags));
       setSelectedTiers((prev) => {
         const next: Record<string, string> = { ...prev };
         for (const ev of eventRes.events) {
@@ -281,9 +429,11 @@ export default function WalletPage() {
       // Silent background sync
     } finally {
       eventsSyncInFlightRef.current = false;
+      if (showSpinner) setFeedLoading(false);
     }
   }, []);
 
+  // Initial wallet & campus feed load
   useEffect(() => {
     if (authStatus !== "authenticated" || user?.role !== "student" || mustChangePassword) return;
 
@@ -292,12 +442,13 @@ export default function WalletPage() {
     setPageError("");
 
     Promise.all([
-      api<{ ok: true; events: CampusEvent[] }>("/events/list.php"),
+      api<EventsListResponse>("/events/list.php"),
       api<{ ok: true; tickets: Pass[]; waitlist?: WaitlistItem[] }>("/tickets/mine.php"),
     ])
       .then(([eventRes, ticketRes]) => {
         if (cancelled) return;
         setEvents(eventRes.events);
+        setAllTags((prev) => mergeTags(prev, eventRes.available_tags));
         setTickets(ticketRes.tickets);
         setWaitlist(Array.isArray(ticketRes.waitlist) ? ticketRes.waitlist : []);
         setSelectedTiers((prev) => {
@@ -323,6 +474,89 @@ export default function WalletPage() {
     };
   }, [authStatus, user?.role, mustChangePassword]);
 
+  // Live server-side re-query whenever search/tag/date/sort changes
+  useEffect(() => {
+    if (authStatus !== "authenticated" || user?.role !== "student" || mustChangePassword) return;
+    if (!hasMountedFilterRef.current) {
+      hasMountedFilterRef.current = true;
+      return;
+    }
+
+    let cancelled = false;
+    setFeedLoading(true);
+    api<EventsListResponse>(
+      buildEventsQuery({
+        q: debouncedSearch,
+        tag: selectedTag,
+        when: whenFilter,
+        sort: sortBy,
+      })
+    )
+      .then((eventRes) => {
+        if (cancelled) return;
+        setEvents(eventRes.events);
+        setAllTags((prev) => mergeTags(prev, eventRes.available_tags));
+        setSelectedTiers((prev) => {
+          const next: Record<string, string> = { ...prev };
+          for (const ev of eventRes.events) {
+            if (!next[ev.id]) {
+              next[ev.id] = defaultTierId(ev);
+            }
+          }
+          return next;
+        });
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setPageError(failureMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setFeedLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearch, selectedTag, whenFilter, sortBy, authStatus, user?.role, mustChangePassword]);
+
+  // Observe visible event cards and batch-track page_views with 1.2s dwell debounce
+  useEffect(() => {
+    if (
+      authStatus !== "authenticated" ||
+      user?.role !== "student" ||
+      mustChangePassword ||
+      typeof IntersectionObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const container = feedContainerRef.current;
+    if (!container) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const id = (entry.target as HTMLElement).dataset.eventViewId;
+          if (id) {
+            queueEventView(id);
+            observer.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.45 }
+    );
+
+    const nodes = container.querySelectorAll<HTMLElement>("[data-event-view-id]");
+    nodes.forEach((node) => {
+      const id = node.dataset.eventViewId?.toLowerCase();
+      if (id && !sentViewIdsRef.current.has(id)) {
+        observer.observe(node);
+      }
+    });
+
+    return () => observer.disconnect();
+  }, [events, authStatus, user?.role, mustChangePassword, queueEventView]);
+
   const shouldPollWallet = useMemo(
     () =>
       waitlist.length > 0 ||
@@ -339,7 +573,7 @@ export default function WalletPage() {
     const handleVisibleOrFocus = () => {
       if (document.visibilityState === "visible") {
         void syncTickets();
-        void syncEvents();
+        void syncEvents(false);
       }
     };
 
@@ -351,7 +585,7 @@ export default function WalletPage() {
       channel = new BroadcastChannel("unitik-sync");
       channel.onmessage = () => {
         void syncTickets();
-        void syncEvents();
+        void syncEvents(false);
       };
     }
 
@@ -432,6 +666,14 @@ export default function WalletPage() {
     return map;
   }, [waitlist]);
 
+  function resetDiscoveryFilters() {
+    setSearchInput("");
+    setDebouncedSearch("");
+    setSelectedTag("");
+    setWhenFilter("all");
+    setSortBy("date_asc");
+  }
+
   async function book(event: CampusEvent, tierId: string) {
     setPageError("");
     setNotice(null);
@@ -503,7 +745,7 @@ export default function WalletPage() {
     } catch (err) {
       setPageError(failureMessage(err));
       if (err instanceof ApiError && (err.status === 409 || err.status === 403)) {
-        void syncEvents();
+        void syncEvents(false);
       }
     } finally {
       setBookingId("");
@@ -544,7 +786,7 @@ export default function WalletPage() {
     } catch (err) {
       setPageError(failureMessage(err));
       if (err instanceof ApiError && err.status === 409) {
-        void syncEvents();
+        void syncEvents(false);
       }
     } finally {
       setWaitlistBusyId("");
@@ -617,7 +859,7 @@ export default function WalletPage() {
           applyTierSnapshot(current, res.tier!.event_id, res.tier!)
         );
       } else {
-        void syncEvents();
+        void syncEvents(false);
       }
 
       setNotice({ kind: "ok", text: res.message });
@@ -695,7 +937,7 @@ export default function WalletPage() {
     }
   }
 
-  function renderBookingCard(event: CampusEvent, nested = false) {
+  function renderBookingCard(event: CampusEvent, nested = false, showParentHint = false) {
     const kind: EventKind = event.event_kind ?? "standalone";
     const isFestFlow = kind === "fest" || kind === "sub_event";
     const isTeamEvent = event.team_mode === "team";
@@ -713,6 +955,8 @@ export default function WalletPage() {
     const activeTier = tiers.find((t) => t.id === activeTierId) ?? tiers[0] ?? null;
     const tierSoldOut = activeTier !== null && activeTier.remaining <= 0;
     const waitEntry = activeTier ? waitlistByTierId[activeTier.id] ?? null : null;
+    const tags = event.category_tags ?? [];
+    const views = event.page_views ?? 0;
 
     const canJoinWaitlist =
       tierSoldOut &&
@@ -748,6 +992,7 @@ export default function WalletPage() {
 
     return (
       <article
+        data-event-view-id={event.id}
         className={`flex flex-col border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] sm:flex-row ${
           nested ? "bg-surface" : ""
         }`}
@@ -780,7 +1025,9 @@ export default function WalletPage() {
                 {kind === "sub_event" ? (
                   <span className="inline-flex items-center gap-1 border border-fg bg-bg px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-fg">
                     <Layers className="h-3 w-3 text-accent" strokeWidth={2} />
-                    Sub-Event
+                    {showParentHint && event.parent_event_title
+                      ? `Sub-Event · ${event.parent_event_title}`
+                      : "Sub-Event"}
                   </span>
                 ) : null}
                 {isTeamEvent ? (
@@ -811,6 +1058,13 @@ export default function WalletPage() {
                 <Clock className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
                 {formatWhen(event.event_date)}
               </span>
+              <span
+                className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums"
+                title="Unique debounced page views"
+              >
+                <Eye className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                {views.toLocaleString()} {views === 1 ? "view" : "views"}
+              </span>
               {event.venue_url ? (
                 <a
                   href={event.venue_url}
@@ -823,6 +1077,28 @@ export default function WalletPage() {
                 </a>
               ) : null}
             </div>
+
+            {tags.length > 0 ? (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                {tags.map((tag) => {
+                  const active = selectedTag.toLowerCase() === tag.toLowerCase();
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setSelectedTag(active ? "" : tag)}
+                      className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                        active
+                          ? "border-fg bg-accent text-accent-fg"
+                          : "border-line bg-bg text-muted hover:border-fg hover:text-fg"
+                      }`}
+                    >
+                      #{tag}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
 
             {event.description ? (
               <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted">
@@ -854,12 +1130,13 @@ export default function WalletPage() {
                       key={tier.id}
                       type="button"
                       disabled={alreadyOnMaster}
-                      onClick={() =>
+                      onClick={() => {
+                        queueEventView(event.id);
                         setSelectedTiers((prev) => ({
                           ...prev,
                           [event.id]: tier.id,
-                        }))
-                      }
+                        }));
+                      }}
                       className={`flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-left transition-colors ${
                         selected
                           ? "border-fg bg-fg text-bg"
@@ -990,6 +1267,8 @@ export default function WalletPage() {
 
   const validCount = tickets.filter((t) => !t.is_scanned).length;
   const scannedCount = tickets.length - validCount;
+  const hasFiltersActive =
+    debouncedSearch !== "" || selectedTag !== "" || whenFilter !== "all" || sortBy !== "date_asc";
   const isLoading =
     authStatus === "loading" ||
     (authStatus === "authenticated" &&
@@ -1007,7 +1286,7 @@ export default function WalletPage() {
             Checking this browser…
           </h1>
           <p className="mt-3 font-mono text-xs uppercase tracking-wider text-muted">
-            Syncing session, Master Fest QRs &amp; waitlist queue
+            Syncing session, Master Fest QRs &amp; campus discovery feed
           </p>
         </div>
       ) : null}
@@ -1104,8 +1383,8 @@ export default function WalletPage() {
                 Your tickets.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Book standalone events, combine Umbrella Fest competitions onto one Master QR, or
-                join FIFO waitlists for sold-out tiers.
+                Discover campus events by search or category tag, combine Umbrella Fest competitions
+                onto one Master QR, or join FIFO waitlists for sold-out tiers.
               </p>
             </div>
 
@@ -1136,7 +1415,7 @@ export default function WalletPage() {
               </div>
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Campus
+                  Showing
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {events.length}
@@ -1451,8 +1730,8 @@ export default function WalletPage() {
             formatWhen={formatWhen}
           />
 
-          {/* ON CAMPUS: Grouped Umbrella Fests + Standalone Events */}
-          <div className="space-y-8">
+          {/* ON CAMPUS: Search, Tag Filters, Date/Popularity Sort + Feed */}
+          <div ref={feedContainerRef} className="space-y-6">
             <div className="flex items-baseline justify-between border-b border-line pb-3">
               <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
                 On campus
@@ -1462,9 +1741,37 @@ export default function WalletPage() {
               </span>
             </div>
 
+            <EventDiscoveryBar
+              search={searchInput}
+              onSearchChange={setSearchInput}
+              selectedTag={selectedTag}
+              onSelectTag={setSelectedTag}
+              availableTags={allTags}
+              whenFilter={whenFilter}
+              onWhenChange={setWhenFilter}
+              sortBy={sortBy}
+              onSortChange={setSortBy}
+              resultCount={events.length}
+              loading={feedLoading}
+              onReset={resetDiscoveryFilters}
+            />
+
             {events.length === 0 ? (
-              <div className="border border-dashed border-line bg-surface p-8 rounded-card text-sm text-muted">
-                No events posted yet.
+              <div className="border border-dashed border-line bg-surface p-8 rounded-card text-center">
+                <p className="text-sm text-muted">
+                  {hasFiltersActive
+                    ? "No campus events match your current search or filters."
+                    : "No events posted yet."}
+                </p>
+                {hasFiltersActive ? (
+                  <button
+                    type="button"
+                    onClick={resetDiscoveryFilters}
+                    className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-bg px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
+                  >
+                    Clear Filters
+                  </button>
+                ) : null}
               </div>
             ) : (
               <div className="space-y-10">
@@ -1508,11 +1815,18 @@ export default function WalletPage() {
                 ) : null}
 
                 {orphanSubEvents.length > 0 ? (
-                  <ul className="grid gap-5">
-                    {orphanSubEvents.map((ev) => (
-                      <li key={ev.id}>{renderBookingCard(ev)}</li>
-                    ))}
-                  </ul>
+                  <div className="space-y-4">
+                    {festGroups.length > 0 || standaloneEvents.length > 0 ? (
+                      <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
+                        Matching Fest Sub-Events ({orphanSubEvents.length})
+                      </p>
+                    ) : null}
+                    <ul className="grid gap-5">
+                      {orphanSubEvents.map((ev) => (
+                        <li key={ev.id}>{renderBookingCard(ev, false, true)}</li>
+                      ))}
+                    </ul>
+                  </div>
                 ) : null}
               </div>
             )}

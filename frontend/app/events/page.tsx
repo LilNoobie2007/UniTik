@@ -10,9 +10,11 @@ import {
   Plus,
   ScanLine,
   ShieldAlert,
+  Tag,
   Ticket,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import {
   TicketEventCard,
@@ -25,6 +27,8 @@ import { useAuth } from "../../lib/auth-context";
 
 type CampusEvent = TicketEventCardEvent & {
   can_manage: boolean;
+  category_tags?: string[];
+  page_views?: number;
 };
 
 type CommitteeOption = {
@@ -66,8 +70,22 @@ type Draft = {
   team_min_size: string;
   team_max_size: string;
   max_tickets_per_user: string;
+  category_tags: string[];
   tiers: TierDraft[];
 };
+
+const PRESET_CATEGORY_TAGS = [
+  "Tech",
+  "Cultural",
+  "Sports",
+  "Music",
+  "Gaming",
+  "Workshop",
+  "Dance",
+  "Hackathon",
+  "Talks",
+  "Art",
+];
 
 function createEmptyDraft(): Draft {
   return {
@@ -84,6 +102,7 @@ function createEmptyDraft(): Draft {
     team_min_size: "2",
     team_max_size: "5",
     max_tickets_per_user: "5",
+    category_tags: [],
     tiers: [{ name: "General Admission", price: "0", capacity: "200" }],
   };
 }
@@ -115,8 +134,10 @@ export default function EventsPage() {
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
   const [draft, setDraft] = useState<Draft>(createEmptyDraft);
+  const [createTagInput, setCreateTagInput] = useState("");
   const [editingId, setEditingId] = useState("");
   const [editDraft, setEditDraft] = useState<Draft>(createEmptyDraft);
+  const [editTagInput, setEditTagInput] = useState("");
   const [pending, setPending] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState("");
   const [scanCode, setScanCode] = useState("");
@@ -190,6 +211,154 @@ export default function EventsPage() {
       orphanSubEvents: orphans,
     };
   }, [events]);
+
+  function toggleDraftTag(
+    setter: React.Dispatch<React.SetStateAction<Draft>>,
+    tag: string
+  ) {
+    setter((prev) => {
+      const exists = prev.category_tags.some(
+        (t) => t.toLowerCase() === tag.toLowerCase()
+      );
+      if (exists) {
+        return {
+          ...prev,
+          category_tags: prev.category_tags.filter(
+            (t) => t.toLowerCase() !== tag.toLowerCase()
+          ),
+        };
+      }
+      if (prev.category_tags.length >= 8) return prev;
+      return {
+        ...prev,
+        category_tags: [...prev.category_tags, tag],
+      };
+    });
+  }
+
+  function addCustomDraftTag(
+    setter: React.Dispatch<React.SetStateAction<Draft>>,
+    rawValue: string,
+    clearInput: () => void
+  ) {
+    const clean = rawValue.trim().replace(/\s+/g, " ");
+    if (clean === "") return;
+    if (clean.length > 32) {
+      setPageError("Each category tag must be 32 characters or fewer.");
+      return;
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9 &/+'-]{0,31}$/.test(clean)) {
+      setPageError("Use letters, numbers, spaces, &, /, +, -, or apostrophes in tags.");
+      return;
+    }
+    setPageError("");
+    setter((prev) => {
+      if (
+        prev.category_tags.length >= 8 ||
+        prev.category_tags.some((t) => t.toLowerCase() === clean.toLowerCase())
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        category_tags: [...prev.category_tags, clean],
+      };
+    });
+    clearInput();
+  }
+
+  function renderTagSelector(
+    currentTags: string[],
+    setter: React.Dispatch<React.SetStateAction<Draft>>,
+    customInput: string,
+    setCustomInput: (v: string) => void,
+    inputId: string
+  ) {
+    return (
+      <div className="space-y-2.5 rounded-card border border-line bg-bg p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label
+            htmlFor={inputId}
+            className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-fg"
+          >
+            <Tag className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+            Category Tags ({currentTags.length}/8)
+          </label>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-muted">
+            Powers Student Discovery Filters
+          </span>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {PRESET_CATEGORY_TAGS.map((tag) => {
+            const active = currentTags.some((t) => t.toLowerCase() === tag.toLowerCase());
+            return (
+              <button
+                key={tag}
+                type="button"
+                onClick={() => toggleDraftTag(setter, tag)}
+                className={`h-8 rounded-sm border px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                  active
+                    ? "border-fg bg-fg text-bg"
+                    : "border-line bg-surface text-muted hover:border-fg hover:text-fg"
+                }`}
+              >
+                #{tag}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex gap-2">
+          <input
+            id={inputId}
+            type="text"
+            maxLength={32}
+            value={customInput}
+            onChange={(e) => setCustomInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                addCustomDraftTag(setter, customInput, () => setCustomInput(""));
+              }
+            }}
+            placeholder="Add custom tag (e.g. Valorant, Debate, AI)…"
+            className="h-9 flex-1 rounded-card border border-line bg-surface px-3 text-xs text-fg focus:border-fg"
+          />
+          <button
+            type="button"
+            disabled={currentTags.length >= 8 || customInput.trim() === ""}
+            onClick={() => addCustomDraftTag(setter, customInput, () => setCustomInput(""))}
+            className="inline-flex h-9 items-center gap-1 rounded-card border border-fg bg-surface px-3 font-mono text-[10px] font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg disabled:opacity-40"
+          >
+            <Plus className="h-3 w-3" />
+            Add Tag
+          </button>
+        </div>
+
+        {currentTags.length > 0 ? (
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {currentTags.map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-1 rounded-sm border border-fg bg-accent/15 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-fg"
+              >
+                #{tag}
+                <button
+                  type="button"
+                  onClick={() => toggleDraftTag(setter, tag)}
+                  aria-label={`Remove tag ${tag}`}
+                  className="text-muted hover:text-accent"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
 
   function applyDraftKind(
     setter: React.Dispatch<React.SetStateAction<Draft>>,
@@ -269,6 +438,7 @@ export default function EventsPage() {
         source.event_kind === "standalone"
           ? Number.parseInt(source.max_tickets_per_user, 10) || 5
           : 1,
+      category_tags: source.category_tags,
       event_date: parsedDate.toISOString(),
       tiers,
     };
@@ -315,6 +485,7 @@ export default function EventsPage() {
       parent_event_id: fest.id,
       event_date: toLocalInput(fest.event_date),
       max_tickets_per_user: "1",
+      category_tags: fest.category_tags ?? [],
     });
     createFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
@@ -322,6 +493,7 @@ export default function EventsPage() {
   function beginEdit(event: CampusEvent) {
     setEditingId(event.id);
     setConfirmDeleteId("");
+    setEditTagInput("");
     const existingTiers =
       event.tiers && event.tiers.length > 0
         ? event.tiers.map((t) => ({
@@ -351,6 +523,7 @@ export default function EventsPage() {
       team_min_size: String(event.team_min_size && event.team_min_size >= 2 ? event.team_min_size : 2),
       team_max_size: String(event.team_max_size && event.team_max_size >= 2 ? event.team_max_size : 5),
       max_tickets_per_user: String(event.max_tickets_per_user ?? 5),
+      category_tags: event.category_tags ?? [],
       description: event.description ?? "",
       event_date: toLocalInput(event.event_date),
       tiers: existingTiers,
@@ -371,6 +544,7 @@ export default function EventsPage() {
         [...current, data.event].sort((a, b) => a.event_date.localeCompare(b.event_date))
       );
       setDraft(createEmptyDraft());
+      setCreateTagInput("");
     } catch (err) {
       setPageError(failureMessage(err));
     } finally {
@@ -389,7 +563,6 @@ export default function EventsPage() {
       });
 
       if (data.event.event_kind === "fest") {
-        // Refresh full list so any cascaded committee_id updates reflect on child sub-events
         const fresh = await api<{ ok: true; events: CampusEvent[] }>("/events/list.php");
         setEvents(fresh.events);
       } else {
@@ -400,6 +573,7 @@ export default function EventsPage() {
         );
       }
       setEditingId("");
+      setEditTagInput("");
     } catch (err) {
       setPageError(failureMessage(err));
     } finally {
@@ -601,6 +775,14 @@ export default function EventsPage() {
               />
             </div>
           </div>
+
+          {renderTagSelector(
+            editDraft.category_tags,
+            setEditDraft,
+            editTagInput,
+            setEditTagInput,
+            `edit-tags-${event.id}`
+          )}
 
           {editDraft.event_kind !== "fest" ? (
             <div className="grid gap-4 rounded-card border border-line bg-bg p-4 sm:grid-cols-3">
@@ -855,6 +1037,7 @@ export default function EventsPage() {
 
   const totalSeats = events.reduce((acc, ev) => acc + (ev.capacity ?? 0), 0);
   const totalSold = events.reduce((acc, ev) => acc + (ev.sold_count ?? 0), 0);
+  const totalViews = events.reduce((acc, ev) => acc + (ev.page_views ?? 0), 0);
   const selectedCreateParent =
     managedFests.find((f) => f.id === draft.parent_event_id) ?? null;
   const isLoading =
@@ -942,13 +1125,13 @@ export default function EventsPage() {
                 Publish the night.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Publish standalone nights or build Umbrella Fests with nested sub-events and team
-                competitions powered by a single unified Master QR.
+                Publish standalone nights or build Umbrella Fests with nested sub-events, discovery
+                category tags, and team competitions powered by one Master QR.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <div className="grid grid-cols-3 divide-x divide-line border border-line bg-surface rounded-card">
+              <div className="grid grid-cols-4 divide-x divide-line border border-line bg-surface rounded-card">
                 <div className="px-4 py-3">
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
                     Events
@@ -971,6 +1154,14 @@ export default function EventsPage() {
                   </p>
                   <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                     {totalSeats}
+                  </p>
+                </div>
+                <div className="px-4 py-3">
+                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                    Views
+                  </p>
+                  <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-accent">
+                    {totalViews}
                   </p>
                 </div>
               </div>
@@ -1238,6 +1429,15 @@ export default function EventsPage() {
                   />
                 </div>
               </div>
+
+              {/* Discovery Category Tags */}
+              {renderTagSelector(
+                draft.category_tags,
+                setDraft,
+                createTagInput,
+                setCreateTagInput,
+                "create-category-tags"
+              )}
 
               {/* Team Formation Settings (Standalone & Sub-Events) */}
               {draft.event_kind !== "fest" ? (
