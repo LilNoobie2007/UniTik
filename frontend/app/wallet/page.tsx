@@ -9,12 +9,15 @@ import {
   Clock,
   Download,
   Expand,
+  Hourglass,
   Layers,
+  Lock,
   Mail,
   MapPin,
   ShieldAlert,
   ShieldCheck,
   Ticket,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -25,6 +28,10 @@ import {
   type TeamMode,
   type TicketTier,
 } from "../../components/TicketEventCard";
+import {
+  WalletWaitlistSection,
+  type WaitlistItem,
+} from "../../components/WalletWaitlistSection";
 import { ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
@@ -111,6 +118,23 @@ type BookResponse = {
   gate_tier?: (TierSnapshot & { event_id: string }) | null;
 };
 
+type CancelResponse = {
+  ok: true;
+  message: string;
+  ticket_deleted: boolean;
+  ticket_code: string;
+  cancelled_event_id: string;
+  ticket: Pass | null;
+  tier: (TierSnapshot & { event_id: string }) | null;
+  waitlist_promoted: boolean;
+};
+
+type WaitlistMutationResponse = {
+  ok: true;
+  message: string;
+  waitlist: WaitlistItem[];
+};
+
 type NoticeBanner = {
   kind: "ok" | "warn";
   text: string;
@@ -179,20 +203,35 @@ function applyTierSnapshot(
   });
 }
 
+function broadcastWalletSync() {
+  if (typeof BroadcastChannel !== "undefined") {
+    const ch = new BroadcastChannel("unitik-sync");
+    ch.postMessage({ type: "wallet-updated", ts: Date.now() });
+    ch.close();
+  }
+}
+
 export default function WalletPage() {
   const { user, status: authStatus, error: authError } = useAuth();
   const [events, setEvents] = useState<CampusEvent[]>([]);
   const [tickets, setTickets] = useState<Pass[]>([]);
+  const [waitlist, setWaitlist] = useState<WaitlistItem[]>([]);
   const [selectedTiers, setSelectedTiers] = useState<Record<string, string>>({});
   const [teamNames, setTeamNames] = useState<Record<string, string>>({});
   const [dataLoading, setDataLoading] = useState(false);
   const [pageError, setPageError] = useState("");
   const [notice, setNotice] = useState<NoticeBanner | null>(null);
   const [bookingId, setBookingId] = useState("");
+  const [cancellingKey, setCancellingKey] = useState("");
+  const [waitlistBusyId, setWaitlistBusyId] = useState("");
+  const [leavingWaitlistId, setLeavingWaitlistId] = useState("");
   const [emailingCode, setEmailingCode] = useState("");
   const [downloadingCode, setDownloadingCode] = useState("");
   const [activePass, setActivePass] = useState<Pass | null>(null);
   const syncInFlightRef = useRef(false);
+  const eventsSyncInFlightRef = useRef(false);
+
+  const mustChangePassword = Boolean(user?.must_change_password);
 
   useEffect(() => {
     document.title = "Wallet · UniTik";
@@ -202,12 +241,19 @@ export default function WalletPage() {
     if (syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     try {
-      const ticketRes = await api<{ ok: true; tickets: Pass[] }>("/tickets/mine.php");
+      const ticketRes = await api<{
+        ok: true;
+        tickets: Pass[];
+        waitlist?: WaitlistItem[];
+      }>("/tickets/mine.php");
       setTickets(ticketRes.tickets);
+      if (Array.isArray(ticketRes.waitlist)) {
+        setWaitlist(ticketRes.waitlist);
+      }
       setActivePass((current) => {
         if (current === null) return null;
         const fresh = ticketRes.tickets.find((t) => t.ticket_code === current.ticket_code);
-        return fresh ?? current;
+        return fresh ?? null;
       });
     } catch {
       // Silent background sync
@@ -216,8 +262,30 @@ export default function WalletPage() {
     }
   }, []);
 
+  const syncEvents = useCallback(async () => {
+    if (eventsSyncInFlightRef.current) return;
+    eventsSyncInFlightRef.current = true;
+    try {
+      const eventRes = await api<{ ok: true; events: CampusEvent[] }>("/events/list.php");
+      setEvents(eventRes.events);
+      setSelectedTiers((prev) => {
+        const next: Record<string, string> = { ...prev };
+        for (const ev of eventRes.events) {
+          if (!next[ev.id]) {
+            next[ev.id] = defaultTierId(ev);
+          }
+        }
+        return next;
+      });
+    } catch {
+      // Silent background sync
+    } finally {
+      eventsSyncInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
-    if (authStatus !== "authenticated" || user?.role !== "student") return;
+    if (authStatus !== "authenticated" || user?.role !== "student" || mustChangePassword) return;
 
     let cancelled = false;
     setDataLoading(true);
@@ -225,12 +293,13 @@ export default function WalletPage() {
 
     Promise.all([
       api<{ ok: true; events: CampusEvent[] }>("/events/list.php"),
-      api<{ ok: true; tickets: Pass[] }>("/tickets/mine.php"),
+      api<{ ok: true; tickets: Pass[]; waitlist?: WaitlistItem[] }>("/tickets/mine.php"),
     ])
       .then(([eventRes, ticketRes]) => {
         if (cancelled) return;
         setEvents(eventRes.events);
         setTickets(ticketRes.tickets);
+        setWaitlist(Array.isArray(ticketRes.waitlist) ? ticketRes.waitlist : []);
         setSelectedTiers((prev) => {
           const next: Record<string, string> = { ...prev };
           for (const ev of eventRes.events) {
@@ -252,30 +321,41 @@ export default function WalletPage() {
     return () => {
       cancelled = true;
     };
-  }, [authStatus, user?.role]);
+  }, [authStatus, user?.role, mustChangePassword]);
 
-  const hasUnscannedPasses = useMemo(
+  const shouldPollWallet = useMemo(
     () =>
+      waitlist.length > 0 ||
       tickets.some(
         (t) =>
           !t.is_scanned || (t.entitlements ?? []).some((ent) => !ent.is_scanned)
       ),
-    [tickets]
+    [tickets, waitlist.length]
   );
 
   useEffect(() => {
-    if (authStatus !== "authenticated" || user?.role !== "student") return;
+    if (authStatus !== "authenticated" || user?.role !== "student" || mustChangePassword) return;
 
     const handleVisibleOrFocus = () => {
       if (document.visibilityState === "visible") {
         void syncTickets();
+        void syncEvents();
       }
     };
 
     window.addEventListener("focus", handleVisibleOrFocus);
     document.addEventListener("visibilitychange", handleVisibleOrFocus);
 
-    const intervalId = hasUnscannedPasses
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      channel = new BroadcastChannel("unitik-sync");
+      channel.onmessage = () => {
+        void syncTickets();
+        void syncEvents();
+      };
+    }
+
+    const intervalId = shouldPollWallet
       ? window.setInterval(() => {
           if (document.visibilityState === "visible") {
             void syncTickets();
@@ -286,11 +366,12 @@ export default function WalletPage() {
     return () => {
       window.removeEventListener("focus", handleVisibleOrFocus);
       document.removeEventListener("visibilitychange", handleVisibleOrFocus);
+      channel?.close();
       if (intervalId !== null) {
         window.clearInterval(intervalId);
       }
     };
-  }, [authStatus, user?.role, hasUnscannedPasses, syncTickets]);
+  }, [authStatus, user?.role, mustChangePassword, shouldPollWallet, syncTickets, syncEvents]);
 
   const { festGroups, standaloneEvents, orphanSubEvents } = useMemo(() => {
     const fests = events.filter((e) => e.event_kind === "fest");
@@ -319,7 +400,6 @@ export default function WalletPage() {
     };
   }, [events]);
 
-  // Track which fest/sub-event IDs are already unlocked on the student's Master QRs
   const { entitledEventIds, masterPassByFestId, standaloneHeldCounts } = useMemo(() => {
     const unlocked = new Set<string>();
     const masterByFest: Record<string, Pass> = {};
@@ -343,6 +423,14 @@ export default function WalletPage() {
       standaloneHeldCounts: standaloneCounts,
     };
   }, [tickets]);
+
+  const waitlistByTierId = useMemo(() => {
+    const map: Record<string, WaitlistItem> = {};
+    for (const item of waitlist) {
+      map[item.tier_id] = item;
+    }
+    return map;
+  }, [waitlist]);
 
   async function book(event: CampusEvent, tierId: string) {
     setPageError("");
@@ -392,19 +480,14 @@ export default function WalletPage() {
           ? `Registered for "${event.title}" + complimentary Main Gate Pass on one Master Fest QR!`
           : `Seat booked for "${event.title}"!`;
 
-      if (data.email_sent) {
-        setNotice({
-          kind: "ok",
-          text: `${leadText} Signed QR stub emailed to ${user?.email ?? "your inbox"}.`,
-        });
-      } else {
-        setNotice({
-          kind: "warn",
-          text: data.email_error
+      setNotice({
+        kind: data.email_sent ? "ok" : "warn",
+        text: data.email_sent
+          ? `${leadText} Signed QR stub emailed to ${user?.email ?? "your inbox"}.`
+          : data.email_error
             ? `${leadText} (${data.email_error})`
             : leadText,
-        });
-      }
+      });
 
       setEvents((current) => {
         let next = current;
@@ -416,15 +499,133 @@ export default function WalletPage() {
         }
         return next;
       });
+      broadcastWalletSync();
     } catch (err) {
       setPageError(failureMessage(err));
-      if (err instanceof ApiError && err.status === 409) {
-        api<{ ok: true; events: CampusEvent[] }>("/events/list.php")
-          .then((res) => setEvents(res.events))
-          .catch(() => {});
+      if (err instanceof ApiError && (err.status === 409 || err.status === 403)) {
+        void syncEvents();
       }
     } finally {
       setBookingId("");
+    }
+  }
+
+  async function joinWaitlist(event: CampusEvent, tierId: string) {
+    if (!tierId) return;
+    setPageError("");
+    setNotice(null);
+
+    const isTeamEvent = event.team_mode === "team";
+    const trimmedTeam = (teamNames[event.id] ?? "").trim();
+    if (isTeamEvent && (trimmedTeam.length < 2 || trimmedTeam.length > 100)) {
+      setPageError(
+        `Enter your team name (2–100 characters) before joining the waitlist for "${event.title}".`
+      );
+      return;
+    }
+
+    setWaitlistBusyId(event.id);
+    try {
+      const res = await api<WaitlistMutationResponse>("/tickets/waitlist.php", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "join",
+          event_id: event.id,
+          tier_id: tierId,
+          ...(isTeamEvent ? { team_name: trimmedTeam } : {}),
+        }),
+      });
+      setWaitlist(res.waitlist);
+      if (isTeamEvent) {
+        setTeamNames((prev) => ({ ...prev, [event.id]: "" }));
+      }
+      setNotice({ kind: "ok", text: res.message });
+      broadcastWalletSync();
+    } catch (err) {
+      setPageError(failureMessage(err));
+      if (err instanceof ApiError && err.status === 409) {
+        void syncEvents();
+      }
+    } finally {
+      setWaitlistBusyId("");
+    }
+  }
+
+  async function leaveWaitlist(item: WaitlistItem) {
+    setPageError("");
+    setNotice(null);
+    setLeavingWaitlistId(item.id);
+    try {
+      const res = await api<WaitlistMutationResponse>("/tickets/waitlist.php", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "leave",
+          waitlist_id: item.id,
+        }),
+      });
+      setWaitlist(res.waitlist);
+      setNotice({ kind: "ok", text: res.message });
+      broadcastWalletSync();
+    } catch (err) {
+      setPageError(failureMessage(err));
+    } finally {
+      setLeavingWaitlistId("");
+    }
+  }
+
+  async function cancelPass(
+    ticketCode: string,
+    label: string,
+    entitlementId?: string
+  ) {
+    const promptText = entitlementId
+      ? `Cancel "${label}" from your Master Fest QR? Your freed seat will immediately go to the next waitlisted student or campus pool.`
+      : `Cancel your pass for "${label}" (${ticketCode})? This cannot be undone and immediately releases your seat.`;
+    if (!window.confirm(promptText)) {
+      return;
+    }
+
+    const busyKey = entitlementId ? `${ticketCode}:${entitlementId}` : ticketCode;
+    setCancellingKey(busyKey);
+    setPageError("");
+    setNotice(null);
+    try {
+      const res = await api<CancelResponse>("/tickets/cancel.php", {
+        method: "POST",
+        body: JSON.stringify({
+          ticket_code: ticketCode,
+          ...(entitlementId ? { entitlement_id: entitlementId } : {}),
+        }),
+      });
+
+      setTickets((current) => {
+        if (res.ticket_deleted || res.ticket === null) {
+          return current.filter((t) => t.ticket_code !== ticketCode);
+        }
+        return current.map((t) =>
+          t.ticket_code === ticketCode ? res.ticket! : t
+        );
+      });
+
+      setActivePass((current) => {
+        if (!current || current.ticket_code !== ticketCode) return current;
+        return res.ticket_deleted ? null : res.ticket;
+      });
+
+      if (res.tier) {
+        setEvents((current) =>
+          applyTierSnapshot(current, res.tier!.event_id, res.tier!)
+        );
+      } else {
+        void syncEvents();
+      }
+
+      setNotice({ kind: "ok", text: res.message });
+      broadcastWalletSync();
+    } catch (err) {
+      setPageError(failureMessage(err));
+    } finally {
+      setCancellingKey("");
     }
   }
 
@@ -511,19 +712,32 @@ export default function WalletPage() {
     const activeTierId = selectedTiers[event.id] || defaultTierId(event);
     const activeTier = tiers.find((t) => t.id === activeTierId) ?? tiers[0] ?? null;
     const tierSoldOut = activeTier !== null && activeTier.remaining <= 0;
-    const allSoldOut = tiers.length > 0 && tiers.every((t) => t.remaining <= 0);
+    const waitEntry = activeTier ? waitlistByTierId[activeTier.id] ?? null : null;
+
+    const canJoinWaitlist =
+      tierSoldOut &&
+      activeTier !== null &&
+      !alreadyOnMaster &&
+      !limitReached &&
+      waitEntry === null;
+
+    const isBusy = bookingId === event.id || waitlistBusyId === event.id;
     const disabled =
-      alreadyOnMaster || limitReached || tierSoldOut || allSoldOut || bookingId === event.id;
+      alreadyOnMaster || limitReached || waitEntry !== null || isBusy;
 
     let buttonLabel = "Book Seat";
     if (alreadyOnMaster) {
       buttonLabel = "On Master QR";
-    } else if (allSoldOut || tierSoldOut) {
-      buttonLabel = "Sold Out";
+    } else if (waitEntry !== null) {
+      buttonLabel = `Waitlisted #${waitEntry.position}`;
     } else if (limitReached) {
       buttonLabel = "Limit Reached";
+    } else if (waitlistBusyId === event.id) {
+      buttonLabel = "Joining Queue…";
     } else if (bookingId === event.id) {
       buttonLabel = "Booking…";
+    } else if (canJoinWaitlist) {
+      buttonLabel = "Join Waitlist";
     } else if (kind === "fest") {
       buttonLabel = "Get Gate Pass";
     } else if (kind === "sub_event" && existingMaster) {
@@ -538,8 +752,22 @@ export default function WalletPage() {
           nested ? "bg-surface" : ""
         }`}
       >
-        <div
-          className={`flex items-center justify-between px-5 py-3 sm:w-28 sm:flex-col sm:justify-center sm:py-6 shrink-0 ${ kind === "fest" ? "bg-fg text-bg" : "bg-fg text-bg" }`} > <span className="font-mono text-[11px] uppercase tracking-[0.2em] opacity-75"> {spine.month} </span> <span className="font-display text-3xl font-bold leading-none tracking-tight sm:my-1 sm:text-4xl"> {spine.day} </span> <span className="font-mono text-[11px] text-accent">{spine.time}</span> </div>  <div className="flex flex-1 flex-col justify-between gap-4 p-5 sm:p-6"> <div> <div className="flex flex-wrap items-center justify-between gap-2"> <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted"> Hosted by {event.organizer_name} {event.committee_name ? ` · ${event.committee_name}` : ""}
+        <div className="flex shrink-0 items-center justify-between bg-fg px-5 py-3 text-bg sm:w-28 sm:flex-col sm:justify-center sm:py-6">
+          <span className="font-mono text-[11px] uppercase tracking-[0.2em] opacity-75">
+            {spine.month}
+          </span>
+          <span className="font-display text-3xl font-bold leading-none tracking-tight sm:my-1 sm:text-4xl">
+            {spine.day}
+          </span>
+          <span className="font-mono text-[11px] text-accent">{spine.time}</span>
+        </div>
+
+        <div className="flex flex-1 flex-col justify-between gap-4 p-5 sm:p-6">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted">
+                Hosted by {event.organizer_name}
+                {event.committee_name ? ` · ${event.committee_name}` : ""}
               </p>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -620,6 +848,7 @@ export default function WalletPage() {
                 {tiers.map((tier) => {
                   const selected = activeTier?.id === tier.id;
                   const soldOut = tier.remaining <= 0;
+                  const tierWait = waitlistByTierId[tier.id] ?? null;
                   return (
                     <button
                       key={tier.id}
@@ -631,7 +860,11 @@ export default function WalletPage() {
                           [event.id]: tier.id,
                         }))
                       }
-                      className={`flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-left transition-colors ${ selected ? "border-fg bg-fg text-bg" : "border-line bg-bg text-fg hover:border-fg" } ${soldOut || alreadyOnMaster ? "opacity-60" : ""}`}
+                      className={`flex items-center justify-between gap-2 rounded-card border px-3 py-2 text-left transition-colors ${
+                        selected
+                          ? "border-fg bg-fg text-bg"
+                          : "border-line bg-bg text-fg hover:border-fg"
+                      } ${alreadyOnMaster ? "opacity-60" : ""}`}
                     >
                       <div className="min-w-0">
                         <p className="truncate font-mono text-xs font-bold">{tier.name}</p>
@@ -640,9 +873,11 @@ export default function WalletPage() {
                             selected ? "text-bg/75" : "text-muted"
                           }`}
                         >
-                          {soldOut
-                            ? "SOLD OUT"
-                            : `${tier.remaining} /${tier.capacity} seats left`}
+                          {tierWait
+                            ? `WAITLIST #${tierWait.position}`
+                            : soldOut
+                              ? "SOLD OUT · WAITLIST OPEN"
+                              : `${tier.remaining} / ${tier.capacity} seats left`}
                         </p>
                       </div>
                       <span
@@ -659,11 +894,17 @@ export default function WalletPage() {
             </div>
           ) : null}
 
-          {/* Team Name Input (Only for team events the student hasn't unlocked yet) */}
-          {isTeamEvent && !alreadyOnMaster ? (
+          {isTeamEvent && !alreadyOnMaster && !limitReached && waitEntry === null ? (
             <div className="border-t border-dashed border-line pt-3.5">
               <label
-                htmlFor={`team-name-${event.id}`} className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-fg" > <Users className="h-3.5 w-3.5 text-stamp" strokeWidth={1.75} /> Your Team Name (Required · {formatTeamRange(event.team_min_size, event.team_max_size)}) </label> <input id={`team-name-${event.id}`}
+                htmlFor={`team-name-${event.id}`}
+                className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-fg"
+              >
+                <Users className="h-3.5 w-3.5 text-stamp" strokeWidth={1.75} />
+                Your Team Name (Required · {formatTeamRange(event.team_min_size, event.team_max_size)})
+              </label>
+              <input
+                id={`team-name-${event.id}`}
                 type="text"
                 maxLength={100}
                 value={teamNames[event.id] ?? ""}
@@ -677,10 +918,10 @@ export default function WalletPage() {
           ) : null}
         </div>
 
-        <div className="relative flex items-center justify-between gap-4 border-t border-dashed border-line p-5 sm:w-56 sm:flex-col sm:justify-center sm:border-t-0 sm:border-l sm:p-6 shrink-0">
+        <div className="relative flex shrink-0 items-center justify-between gap-4 border-t border-dashed border-line p-5 sm:w-56 sm:flex-col sm:justify-center sm:border-l sm:border-t-0 sm:p-6">
           <span
             aria-hidden="true"
-            className="hidden sm:block absolute -top-[1px] -left-2.5 h-2.5 w-5 rounded-b-full border-x border-b border-fg bg-bg"
+            className="hidden sm:block absolute -left-2.5 -top-[1px] h-2.5 w-5 rounded-b-full border-x border-b border-fg bg-bg"
           />
           <span
             aria-hidden="true"
@@ -699,28 +940,44 @@ export default function WalletPage() {
               </>
             ) : null}
             <p className="font-mono text-[11px] font-semibold tabular-nums text-muted">
-              {isFestFlow
-                ? alreadyOnMaster
-                  ? "1 / 1 registered"
-                  : "1 spot / student"
-                : `Quota: ${heldCount} /${maxLimit} held`}
+              {waitEntry
+                ? `FIFO Queue #${waitEntry.position}/${waitEntry.queue_total}`
+                : tierSoldOut
+                  ? "0 seats · FIFO queue"
+                  : isFestFlow
+                    ? alreadyOnMaster
+                      ? "1 / 1 registered"
+                      : "1 spot / student"
+                    : `Quota: ${heldCount} / ${maxLimit} held`}
             </p>
           </div>
 
           <button
             type="button"
             disabled={disabled}
-            onClick={() => void book(event, activeTier?.id ?? "")}
+            onClick={() => {
+              if (canJoinWaitlist && activeTier) {
+                void joinWaitlist(event, activeTier.id);
+              } else {
+                void book(event, activeTier?.id ?? "");
+              }
+            }}
             className={`inline-flex h-11 items-center justify-center gap-1.5 rounded-card border border-fg px-4 font-mono text-xs font-bold uppercase tracking-wider transition-transform sm:w-full ${
               alreadyOnMaster
                 ? "border-stamp bg-stamp/10 text-stamp cursor-default"
-                : limitReached || tierSoldOut || allSoldOut
-                  ? "bg-bg text-muted opacity-60 cursor-not-allowed"
-                  : "bg-accent text-accent-fg shadow-[3px_3px_0px_var(--fg)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                : waitEntry !== null
+                  ? "border-fg bg-bg text-fg cursor-default"
+                  : limitReached
+                    ? "bg-bg text-muted opacity-60 cursor-not-allowed"
+                    : canJoinWaitlist
+                      ? "bg-fg text-bg shadow-[3px_3px_0px_var(--accent)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                      : "bg-accent text-accent-fg shadow-[3px_3px_0px_var(--fg)] active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
             }`}
           >
             {alreadyOnMaster ? (
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+            ) : canJoinWaitlist || waitEntry !== null ? (
+              <Hourglass className="h-3.5 w-3.5 shrink-0 text-accent" strokeWidth={2} />
             ) : (
               <Ticket className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
             )}
@@ -735,7 +992,10 @@ export default function WalletPage() {
   const scannedCount = tickets.length - validCount;
   const isLoading =
     authStatus === "loading" ||
-    (authStatus === "authenticated" && user?.role === "student" && dataLoading);
+    (authStatus === "authenticated" &&
+      user?.role === "student" &&
+      !mustChangePassword &&
+      dataLoading);
 
   return (
     <section className="mx-auto max-w-6xl px-5 py-12 md:py-20">
@@ -747,7 +1007,7 @@ export default function WalletPage() {
             Checking this browser…
           </h1>
           <p className="mt-3 font-mono text-xs uppercase tracking-wider text-muted">
-            Syncing session, Master Fest QRs &amp; campus passes
+            Syncing session, Master Fest QRs &amp; waitlist queue
           </p>
         </div>
       ) : null}
@@ -785,7 +1045,33 @@ export default function WalletPage() {
         </div>
       ) : null}
 
-      {authStatus === "authenticated" && user !== null && user.role !== "student" ? (
+      {authStatus === "authenticated" && user !== null && mustChangePassword ? (
+        <div className="mt-6 max-w-xl border-2 border-accent bg-surface p-8 rounded-card shadow-[4px_4px_0px_var(--accent)]">
+          <p className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-[0.18em] text-accent">
+            <Lock className="h-3.5 w-3.5" strokeWidth={2} />
+            First-Login Setup Required
+          </p>
+          <h1 className="mt-2 font-display text-3xl font-bold leading-tight tracking-tight text-fg">
+            Secure your account to unlock Wallet.
+          </h1>
+          <p className="mt-3 text-sm leading-relaxed text-muted">
+            You signed in with a temporary committee password. Set your own strong password and
+            confirm your Campus Roll Number on the Dashboard first.
+          </p>
+          <Link
+            href="/dashboard"
+            className="mt-6 inline-flex h-11 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-[0.18em] text-accent-fg shadow-[3px_3px_0px_var(--fg)]"
+          >
+            Complete Setup on Dashboard
+            <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+          </Link>
+        </div>
+      ) : null}
+
+      {authStatus === "authenticated" &&
+      user !== null &&
+      !mustChangePassword &&
+      user.role !== "student" ? (
         <div className="mt-6 max-w-xl border border-fg bg-surface p-8 rounded-card shadow-[4px_4px_0px_var(--fg)]">
           <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-muted">
             Role · {user.role}
@@ -807,7 +1093,10 @@ export default function WalletPage() {
         </div>
       ) : null}
 
-      {!isLoading && authStatus === "authenticated" && user?.role === "student" ? (
+      {!isLoading &&
+      authStatus === "authenticated" &&
+      !mustChangePassword &&
+      user?.role === "student" ? (
         <div className="mt-4 space-y-14">
           <div className="flex flex-col gap-8 border-b border-line pb-8 lg:flex-row lg:items-end lg:justify-between">
             <div>
@@ -815,15 +1104,15 @@ export default function WalletPage() {
                 Your tickets.
               </h1>
               <p className="mt-3 max-w-xl text-base leading-relaxed text-muted">
-                Book standalone events or combine multiple Umbrella Fest competitions onto a single
-                cryptographically signed Master QR pass.
+                Book standalone events, combine Umbrella Fest competitions onto one Master QR, or
+                join FIFO waitlists for sold-out tiers.
               </p>
             </div>
 
-            <div className="grid grid-cols-3 divide-x divide-line border border-line bg-surface rounded-card">
+            <div className="grid grid-cols-4 divide-x divide-line border border-line bg-surface rounded-card">
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Active Passes
+                  Active
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {validCount}
@@ -831,7 +1120,15 @@ export default function WalletPage() {
               </div>
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  Completed
+                  Waitlist
+                </p>
+                <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-accent">
+                  {waitlist.length}
+                </p>
+              </div>
+              <div className="px-4 py-3 sm:px-5">
+                <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
+                  Used
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {scannedCount}
@@ -839,7 +1136,7 @@ export default function WalletPage() {
               </div>
               <div className="px-4 py-3 sm:px-5">
                 <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-muted">
-                  On Campus
+                  Campus
                 </p>
                 <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-fg">
                   {events.length}
@@ -851,7 +1148,13 @@ export default function WalletPage() {
           {notice !== null ? (
             <div
               role="status"
-              className={`flex items-center justify-between gap-3 border bg-surface px-4 py-3 rounded-card text-sm text-fg ${ notice.kind === "ok" ? "border-stamp" : "border-fg" }`} > <div className="flex items-center gap-2.5"> <CheckCircle2 className={`h-4 w-4 shrink-0 ${
+              className={`flex items-center justify-between gap-3 border bg-surface px-4 py-3 rounded-card text-sm text-fg ${
+                notice.kind === "ok" ? "border-stamp" : "border-fg"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2
+                  className={`h-4 w-4 shrink-0 ${
                     notice.kind === "ok" ? "text-stamp" : "text-fg"
                   }`}
                   strokeWidth={1.75}
@@ -900,27 +1203,135 @@ export default function WalletPage() {
                 {tickets.map((ticket) => {
                   const isEmailing = emailingCode === ticket.ticket_code;
                   const isDownloading = downloadingCode === ticket.ticket_code;
+                  const isCancellingStandalone = cancellingKey === ticket.ticket_code;
                   const entitlements = ticket.entitlements ?? [];
                   const isMaster = Boolean(ticket.is_master_pass) || entitlements.length > 0;
                   const usedEntitlements = entitlements.filter((e) => e.is_scanned).length;
+                  const hasSubEventEntitlements = entitlements.some(
+                    (e) => e.event_kind === "sub_event"
+                  );
 
                   return (
                     <li
                       key={ticket.ticket_code}
-                      className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${ ticket.is_scanned ? "opacity-80" : "" }`} > <div className="p-6"> <div className="flex flex-wrap items-center justify-between gap-2"> {isMaster ? ( <span className="inline-flex items-center gap-1.5 border border-fg bg-fg px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-bg"> <Layers className="h-3 w-3 text-accent" strokeWidth={2} /> Master Fest QR · {entitlements.length} Unlocked </span> ) : ( <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"> {ticket.tier_name ?? "General Admission"} ·{" "} {formatTierPrice(ticket.tier_price ?? "0")} </span> )}  {ticket.is_scanned ? ( <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent"> <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} /> {isMaster ? "All Checked In" : "Checked In"} </span> ) : ( <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp"> <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} /> {isMaster && usedEntitlements > 0 ? `${usedEntitlements}/${entitlements.length} Used` : "Confirmed"} </span> )} </div>  <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg"> {ticket.title} </h3>  {ticket.team_name && !isMaster ? ( <p className="mt-2 inline-flex items-center gap-1.5 border border-fg bg-bg px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-fg"> <Users className="h-3 w-3 text-accent" strokeWidth={2} /> Team: {ticket.team_name} </p> ) : null}  <div className="mt-3 space-y-1.5 text-xs text-muted"> <p className="flex items-center gap-2"> <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} /> <span>{ticket.venue}</span> </p> <p className="flex items-center gap-2 font-mono tabular-nums"> <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} /> <span>{formatWhen(ticket.event_date)}</span> </p> </div>  {/* Master Fest Pass: Per-Sub-Event Entitlements Checklist */} {isMaster && entitlements.length > 0 ? ( <div className="mt-4 border-t border-dashed border-line pt-3.5"> <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted"> Unlocked Checkpoints on This QR </p> <ul className="mt-2 space-y-2"> {entitlements.map((ent) => ( <li key={ent.id} className="flex items-center justify-between gap-2 rounded-card border border-line bg-bg px-3 py-2 text-xs" > <div className="min-w-0"> <p className="truncate font-semibold text-fg"> {ent.event_kind === "fest" ? "Main Gate Pass" : ent.title} </p> <p className="truncate font-mono text-[10px] text-muted"> {ent.tier_name} {ent.team_name ? ` · Team: ${ent.team_name}` : ""}
-                                    </p>
-                                  </div>
-                                  <span
-                                    className={`shrink-0 border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
-                                      ent.is_scanned
-                                        ? "border-accent text-accent"
-                                        : "border-stamp text-stamp"
-                                    }`}
+                      className={`flex flex-col justify-between border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)] ${
+                        ticket.is_scanned ? "opacity-80" : ""
+                      }`}
+                    >
+                      <div className="p-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          {isMaster ? (
+                            <span className="inline-flex items-center gap-1.5 border border-fg bg-fg px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-bg">
+                              <Layers className="h-3 w-3 text-accent" strokeWidth={2} />
+                              Master Fest QR · {entitlements.length} Unlocked
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                              {ticket.tier_name ?? "General Admission"} ·{" "}
+                              {formatTierPrice(ticket.tier_price ?? "0")}
+                            </span>
+                          )}
+
+                          {ticket.is_scanned ? (
+                            <span className="inline-flex items-center gap-1.5 border border-accent px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-accent">
+                              <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              {isMaster ? "All Checked In" : "Checked In"}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 border border-stamp px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-stamp">
+                              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                              {isMaster && usedEntitlements > 0
+                                ? `${usedEntitlements}/${entitlements.length} Used`
+                                : "Confirmed"}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="mt-4 font-display text-2xl font-bold leading-snug tracking-tight text-fg">
+                          {ticket.title}
+                        </h3>
+
+                        {ticket.team_name && !isMaster ? (
+                          <p className="mt-2 inline-flex items-center gap-1.5 border border-fg bg-bg px-2.5 py-0.5 font-mono text-[11px] font-bold uppercase tracking-wider text-fg">
+                            <Users className="h-3 w-3 text-accent" strokeWidth={2} />
+                            Team: {ticket.team_name}
+                          </p>
+                        ) : null}
+
+                        <div className="mt-3 space-y-1.5 text-xs text-muted">
+                          <p className="flex items-center gap-2">
+                            <MapPin className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
+                            <span>{ticket.venue}</span>
+                          </p>
+                          <p className="flex items-center gap-2 font-mono tabular-nums">
+                            <Clock className="h-3.5 w-3.5 shrink-0 text-fg" strokeWidth={1.75} />
+                            <span>{formatWhen(ticket.event_date)}</span>
+                          </p>
+                        </div>
+
+                        {isMaster && entitlements.length > 0 ? (
+                          <div className="mt-4 border-t border-dashed border-line pt-3.5">
+                            <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-muted">
+                              Unlocked Checkpoints on This QR
+                            </p>
+                            <ul className="mt-2 space-y-2">
+                              {entitlements.map((ent) => {
+                                const entBusy =
+                                  cancellingKey === `${ticket.ticket_code}:${ent.id}`;
+                                const blockedBySubEvents =
+                                  ent.event_kind === "fest" && hasSubEventEntitlements;
+                                const canCancelEnt = !ent.is_scanned && !blockedBySubEvents;
+
+                                return (
+                                  <li
+                                    key={ent.id}
+                                    className="flex items-center justify-between gap-2 rounded-card border border-line bg-bg px-3 py-2 text-xs"
                                   >
-                                    {ent.is_scanned ? "Used" : "Ready"}
-                                  </span>
-                                </li>
-                              ))}
+                                    <div className="min-w-0">
+                                      <p className="truncate font-semibold text-fg">
+                                        {ent.event_kind === "fest"
+                                          ? "Main Gate Pass"
+                                          : ent.title}
+                                      </p>
+                                      <p className="truncate font-mono text-[10px] text-muted">
+                                        {ent.tier_name}
+                                        {ent.team_name ? ` · Team: ${ent.team_name}` : ""}
+                                      </p>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <span
+                                        className={`border px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                                          ent.is_scanned
+                                            ? "border-accent text-accent"
+                                            : "border-stamp text-stamp"
+                                        }`}
+                                      >
+                                        {ent.is_scanned ? "Used" : "Ready"}
+                                      </span>
+                                      {canCancelEnt ? (
+                                        <button
+                                          type="button"
+                                          disabled={entBusy}
+                                          onClick={() =>
+                                            void cancelPass(
+                                              ticket.ticket_code,
+                                              ent.event_kind === "fest"
+                                                ? `${ticket.title} (Main Gate)`
+                                                : ent.title,
+                                              ent.id
+                                            )
+                                          }
+                                          title="Cancel this checkpoint and release seat"
+                                          className="inline-flex h-6 items-center gap-1 rounded-sm border border-line bg-surface px-2 font-mono text-[10px] font-bold uppercase text-muted hover:border-accent hover:text-accent disabled:opacity-50"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                          {entBusy ? "…" : "Drop"}
+                                        </button>
+                                      ) : null}
+                                    </div>
+                                  </li>
+                                );
+                              })}
                             </ul>
                           </div>
                         ) : null}
@@ -960,7 +1371,7 @@ export default function WalletPage() {
                           <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-[0.2em] text-muted">
                             <span>Manual Code</span>
                             {ticket.qr_token ? (
-                              <span className="inline-flex items-center gap-1 text-stamp font-bold">
+                              <span className="inline-flex items-center gap-1 font-bold text-stamp">
                                 <ShieldCheck className="h-3 w-3" strokeWidth={2} />
                                 HMAC
                               </span>
@@ -1008,6 +1419,20 @@ export default function WalletPage() {
                               <Mail className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
                               {isEmailing ? "Sending…" : "Email Pass"}
                             </button>
+
+                            {!isMaster && !ticket.is_scanned ? (
+                              <button
+                                type="button"
+                                disabled={isCancellingStandalone}
+                                onClick={() =>
+                                  void cancelPass(ticket.ticket_code, ticket.title)
+                                }
+                                className="inline-flex h-9 items-center gap-1.5 rounded-card border border-line bg-surface px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                {isCancellingStandalone ? "Cancelling…" : "Cancel Seat"}
+                              </button>
+                            ) : null}
                           </div>
                         </div>
                       </div>
@@ -1017,6 +1442,14 @@ export default function WalletPage() {
               </ul>
             )}
           </div>
+
+          {/* FIFO WAITLIST QUEUE */}
+          <WalletWaitlistSection
+            items={waitlist}
+            leavingId={leavingWaitlistId}
+            onLeave={(item) => void leaveWaitlist(item)}
+            formatWhen={formatWhen}
+          />
 
           {/* ON CAMPUS: Grouped Umbrella Fests + Standalone Events */}
           <div className="space-y-8">
