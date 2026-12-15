@@ -28,23 +28,37 @@ try {
     }
 
     $pdo = db();
-    $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+
+    if ($input['event_kind'] === 'sub_event' && $input['parent_event_id'] !== null) {
+        $parentFest = unitik_verify_parent_fest($pdo, $user, $input['parent_event_id'], $id);
+        $committeeId = isset($parentFest['committee_id']) && $parentFest['committee_id'] !== null && $parentFest['committee_id'] !== ''
+            ? (string) $parentFest['committee_id']
+            : null;
+    } else {
+        $committeeId = unitik_verify_event_committee($pdo, $user, $input['committee_id']);
+    }
 
     $pdo->beginTransaction();
 
     $venueId = unitik_resolve_venue($input['venue'], $input['venue_url'], $input['capacity']);
 
     $stmt = $pdo->prepare(
-        'UPDATE events
+        "UPDATE events
          SET title = :title,
              description = :description,
              event_date = :event_date,
              venue_id = :venue_id,
              committee_id = :committee_id,
+             event_kind = :event_kind,
+             parent_event_id = :parent_event_id,
+             team_mode = :team_mode,
+             team_min_size = :team_min_size,
+             team_max_size = :team_max_size,
              ticket_price = :ticket_price,
              image_url = :image_url,
-             max_tickets_per_user = :max_tickets_per_user
-         WHERE id = :id'
+             max_tickets_per_user = :max_tickets_per_user,
+             category_tags = COALESCE(ARRAY(SELECT jsonb_array_elements_text(CAST(:category_tags AS jsonb))), ARRAY[]::TEXT[])
+         WHERE id = :id"
     );
 
     $stmt->execute([
@@ -54,10 +68,24 @@ try {
         'event_date' => $input['event_date'],
         'venue_id' => $venueId,
         'committee_id' => $committeeId,
+        'event_kind' => $input['event_kind'],
+        'parent_event_id' => $input['parent_event_id'],
+        'team_mode' => $input['team_mode'],
+        'team_min_size' => $input['team_min_size'],
+        'team_max_size' => $input['team_max_size'],
         'ticket_price' => $input['ticket_price'],
         'image_url' => $input['image_url'],
         'max_tickets_per_user' => $input['max_tickets_per_user'],
+        'category_tags' => unitik_tags_to_json($input['category_tags']),
     ]);
+
+    if ($input['event_kind'] === 'fest') {
+        $cascade = $pdo->prepare('UPDATE events SET committee_id = :committee_id WHERE parent_event_id = :parent_id');
+        $cascade->execute([
+            'committee_id' => $committeeId,
+            'parent_id' => $id,
+        ]);
+    }
 
     unitik_sync_event_tiers($pdo, $id, $input['tiers']);
     $pdo->commit();

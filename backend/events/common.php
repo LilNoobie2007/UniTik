@@ -22,6 +22,90 @@ function unitik_validate_optional_url(mixed $raw, string $label): ?string
 }
 
 /**
+ * Parses and sanitizes event category tags (accepts string[] or comma-separated string).
+ * Max 8 tags, 1–32 characters each, deduplicated case-insensitively.
+ *
+ * @return list<string>
+ */
+function unitik_parse_category_tags(mixed $raw): array
+{
+    $items = [];
+    if (is_array($raw)) {
+        foreach ($raw as $entry) {
+            if (is_string($entry)) {
+                $items[] = $entry;
+            }
+        }
+    } elseif (is_string($raw) && trim($raw) !== '') {
+        $items = explode(',', $raw);
+    }
+
+    $clean = [];
+    $seen = [];
+    foreach ($items as $item) {
+        $normalized = trim(preg_replace('/\s+/', ' ', $item) ?? $item);
+        if ($normalized === '') {
+            continue;
+        }
+        $len = function_exists('mb_strlen') ? mb_strlen($normalized) : strlen($normalized);
+        if ($len > 32) {
+            unitik_json(400, ['ok' => false, 'error' => 'Each category tag must be 32 characters or fewer.']);
+        }
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9 &\/+\'-]{0,31}$/', $normalized) !== 1) {
+            unitik_json(400, ['ok' => false, 'error' => 'Category tags may only contain letters, numbers, spaces, &, /, +, -, or apostrophes.']);
+        }
+        $key = strtolower($normalized);
+        if (isset($seen[$key])) {
+            continue;
+        }
+        $seen[$key] = true;
+        $clean[] = $normalized;
+        if (count($clean) > 8) {
+            unitik_json(400, ['ok' => false, 'error' => 'An event can have at most 8 category tags.']);
+        }
+    }
+
+    return $clean;
+}
+
+/**
+ * Encodes tags as a JSON array string for pooler-safe PostgreSQL TEXT[] binding.
+ *
+ * @param list<string> $tags
+ */
+function unitik_tags_to_json(array $tags): string
+{
+    $encoded = json_encode(array_values($tags), JSON_UNESCAPED_UNICODE);
+    return is_string($encoded) ? $encoded : '[]';
+}
+
+/**
+ * Decodes `COALESCE(to_json(e.category_tags), '[]'::json)` into a clean PHP string list.
+ *
+ * @return list<string>
+ */
+function unitik_decode_tags_json(mixed $raw): array
+{
+    if (is_array($raw)) {
+        return array_values(array_filter(array_map('strval', $raw), static fn (string $v): bool => $v !== ''));
+    }
+    if (!is_string($raw) || trim($raw) === '') {
+        return [];
+    }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $out = [];
+    foreach ($decoded as $item) {
+        if (is_string($item) && trim($item) !== '') {
+            $out[] = trim($item);
+        }
+    }
+    return $out;
+}
+
+/**
  * Validates that a supplied committee_id exists, is active, and is owned by the planner (or super-admin).
  *
  * @param array<string, mixed> $user
@@ -106,6 +190,7 @@ function unitik_verify_parent_fest(PDO $pdo, array $user, string $parentEventId,
  *   capacity: int,
  *   max_tickets_per_user: int,
  *   ticket_price: string,
+ *   category_tags: list<string>,
  *   tiers: list<array{id: ?string, name: string, price: string, capacity: int, sort_order: int}>
  * }
  */
@@ -141,6 +226,7 @@ function unitik_event_input(array $body): array
 
     $venueUrl = unitik_validate_optional_url($body['venue_url'] ?? null, 'Venue URL');
     $imageUrl = unitik_validate_optional_url($body['image_url'] ?? null, 'Event image URL');
+    $categoryTags = unitik_parse_category_tags($body['category_tags'] ?? []);
 
     $committeeId = null;
     if (isset($body['committee_id']) && is_string($body['committee_id']) && trim($body['committee_id']) !== '') {
@@ -323,6 +409,7 @@ function unitik_event_input(array $body): array
         'capacity' => $totalCapacity,
         'max_tickets_per_user' => $maxPerUser,
         'ticket_price' => number_format($lowestPrice ?? 0.0, 2, '.', ''),
+        'category_tags' => $categoryTags,
         'tiers' => $tiers,
     ];
 }
@@ -574,6 +661,10 @@ function unitik_event_payload(array $row, bool $canManage, array $tiers = []): a
         'max_tickets_per_user' => isset($row['max_tickets_per_user']) && $row['max_tickets_per_user'] !== null
             ? (int) $row['max_tickets_per_user']
             : 5,
+        'category_tags' => unitik_decode_tags_json($row['category_tags_json'] ?? '[]'),
+        'page_views' => isset($row['page_views']) && $row['page_views'] !== null
+            ? (int) $row['page_views']
+            : 0,
         'organizer_name' => isset($row['organizer_name']) && $row['organizer_name'] !== null
             ? (string) $row['organizer_name']
             : 'Campus',
@@ -588,9 +679,11 @@ function unitik_event_payload(array $row, bool $canManage, array $tiers = []): a
 function unitik_find_event(string $id): ?array
 {
     $stmt = db()->prepare(
-        'SELECT e.id, e.title, e.description, e.event_date, e.organizer_id, e.venue_id,
+        "SELECT e.id, e.title, e.description, e.event_date, e.organizer_id, e.venue_id,
                 e.image_url, e.max_tickets_per_user, e.committee_id,
                 e.event_kind, e.parent_event_id, e.team_mode, e.team_min_size, e.team_max_size,
+                COALESCE(to_json(e.category_tags), '[]'::json) AS category_tags_json,
+                COALESCE(e.page_views, 0) AS page_views,
                 v.venue_name AS venue, v.venue_url, v.max_capacity AS venue_capacity,
                 o.full_name AS organizer_name,
                 c.name AS committee_name,
@@ -601,7 +694,7 @@ function unitik_find_event(string $id): ?array
          LEFT JOIN committees c ON c.id = e.committee_id
          LEFT JOIN events pe ON pe.id = e.parent_event_id
          WHERE e.id = :id
-         LIMIT 1'
+         LIMIT 1"
     );
     $stmt->execute(['id' => $id]);
     $row = $stmt->fetch();
