@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  BarChart3,
   Calendar,
   CheckCircle2,
   Layers,
@@ -16,6 +17,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { EventAnalyticsPanel } from "../../components/EventAnalyticsPanel";
 import {
   TicketEventCard,
   type EventKind,
@@ -132,6 +134,7 @@ export default function EventsPage() {
   const [events, setEvents] = useState<CampusEvent[]>([]);
   const [committees, setCommittees] = useState<CommitteeOption[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<"schedule" | "analytics">("schedule");
   const [pageError, setPageError] = useState("");
   const [draft, setDraft] = useState<Draft>(createEmptyDraft);
   const [createTagInput, setCreateTagInput] = useState("");
@@ -1176,6 +1179,34 @@ export default function EventsPage() {
             </div>
           </div>
 
+          {/* Tab Switcher: Schedule Builder vs Live Analytics & Exports */}
+          <div className="flex flex-wrap items-center gap-2 border-b border-line pb-4">
+            <button
+              type="button"
+              onClick={() => setActiveTab("schedule")}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-card border px-4 font-mono text-xs font-bold uppercase tracking-wider transition-colors ${
+                activeTab === "schedule"
+                  ? "border-fg bg-fg text-bg"
+                  : "border-line bg-surface text-muted hover:border-fg hover:text-fg"
+              }`}
+            >
+              <Calendar className="h-3.5 w-3.5" strokeWidth={1.75} />
+              Schedule &amp; Builder
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab("analytics")}
+              className={`inline-flex h-10 items-center gap-1.5 rounded-card border px-4 font-mono text-xs font-bold uppercase tracking-wider transition-colors ${
+                activeTab === "analytics"
+                  ? "border-fg bg-fg text-bg"
+                  : "border-line bg-surface text-muted hover:border-fg hover:text-fg"
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+              Live Analytics &amp; Exports
+            </button>
+          </div>
+
           {pageError !== "" ? (
             <div
               role="alert"
@@ -1186,646 +1217,657 @@ export default function EventsPage() {
             </div>
           ) : null}
 
-          {/* New Event / Fest / Sub-Event Builder Form */}
-          <form
-            ref={createFormRef}
-            onSubmit={publish}
-            className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
-          >
-            <div className="flex items-center justify-between border-b border-line px-6 py-4">
-              <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
-                <Layers className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                {draft.event_kind === "fest"
-                  ? "New Umbrella Fest (Main Gate Pass)"
-                  : draft.event_kind === "sub_event"
-                    ? "New Fest Sub-Event"
-                    : "New Standalone Campus Event"}
-              </span>
-              <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted tabular-nums">
-                Total Seats · {sumDraftCapacity(draft.tiers)}
-              </span>
-            </div>
-
-            <div className="grid gap-5 p-6 md:p-8">
-              {/* Event Structure Switcher */}
-              <div>
-                <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
-                  Event Structure
-                </p>
-                <div className="mt-2 grid gap-2.5 sm:grid-cols-3">
-                  {(
-                    [
-                      {
-                        value: "standalone",
-                        title: "Standalone Event",
-                        hint: "Single event · 1 QR per ticket",
-                      },
-                      {
-                        value: "fest",
-                        title: "Umbrella Fest",
-                        hint: "Parent fest + Main Gate Master QR",
-                      },
-                      {
-                        value: "sub_event",
-                        title: "Fest Sub-Event",
-                        hint: "Stacks onto student's Master QR",
-                      },
-                    ] as const
-                  ).map((opt) => {
-                    const selected = draft.event_kind === opt.value;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => applyDraftKind(setDraft, opt.value)}
-                        className={`rounded-card border p-3.5 text-left transition-colors ${
-                          selected
-                            ? "border-fg bg-fg text-bg"
-                            : "border-line bg-bg text-fg hover:border-fg"
-                        }`}
-                      >
-                        <p className="font-mono text-xs font-bold uppercase tracking-wider">
-                          {opt.title}
-                        </p>
-                        <p
-                          className={`mt-1 text-xs ${
-                            selected ? "text-bg/75" : "text-muted"
-                          }`}
-                        >
-                          {opt.hint}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Parent Umbrella Fest Picker (Sub-Events Only) */}
-              {draft.event_kind === "sub_event" ? (
-                <div className="rounded-card border border-fg bg-bg p-4 space-y-2.5">
-                  <label
-                    htmlFor="parent-fest"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-fg"
-                  >
-                    Parent Umbrella Fest
-                  </label>
-                  {managedFests.length === 0 ? (
-                    <p className="font-mono text-xs text-accent">
-                      Publish an Umbrella Fest first (e.g. Systematic Chaos), then attach
-                      sub-events to it here.
-                    </p>
-                  ) : (
-                    <>
-                      <select
-                        id="parent-fest"
-                        value={draft.parent_event_id}
-                        onChange={(e) =>
-                          setDraft({ ...draft, parent_event_id: e.target.value })
-                        }
-                        required
-                        className="h-11 w-full rounded-card border border-line bg-surface px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
-                      >
-                        <option value="">Select parent Umbrella Fest…</option>
-                        {managedFests.map((fest) => (
-                          <option key={fest.id} value={fest.id}>
-                            {fest.title}
-                            {fest.committee_name ? ` · ${fest.committee_name}` : ""}
-                          </option>
-                        ))}
-                      </select>
-                      <p className="font-mono text-[11px] text-muted">
-                        Inherited Committee:{" "}
-                        <strong className="text-fg">
-                          {selectedCreateParent?.committee_name ??
-                            "None (Planner-only scanning)"}
-                        </strong>{" "}
-                        · Students automatically receive a free Main Gate Pass on their Master QR.
-                      </p>
-                    </>
-                  )}
-                </div>
-              ) : null}
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="title"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
+          {activeTab === "analytics" ? (
+            <EventAnalyticsPanel />
+          ) : (
+            <>
+              {/* New Event / Fest / Sub-Event Builder Form */}
+              <form
+                ref={createFormRef}
+                onSubmit={publish}
+                className="border border-fg bg-surface rounded-card shadow-[4px_4px_0px_var(--fg)]"
+              >
+                <div className="flex items-center justify-between border-b border-line px-6 py-4">
+                  <span className="inline-flex items-center gap-2 font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-fg">
+                    <Layers className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
                     {draft.event_kind === "fest"
-                      ? "Fest Title"
+                      ? "New Umbrella Fest (Main Gate Pass)"
                       : draft.event_kind === "sub_event"
-                        ? "Sub-Event Title"
-                        : "Event Title"}
-                  </label>
-                  <input
-                    id="title"
-                    value={draft.title}
-                    onChange={(event) => setDraft({ ...draft, title: event.target.value })}
-                    placeholder={
-                      draft.event_kind === "fest"
-                        ? "e.g. Systematic Chaos 2027"
-                        : draft.event_kind === "sub_event"
-                          ? "e.g. Football, Track & Traverse, Neon Nexus"
-                          : "e.g. Annual Tech Symposium"
-                    }
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-base text-fg placeholder:text-muted/60 focus:border-fg"
-                    required
-                    maxLength={200}
-                  />
+                        ? "New Fest Sub-Event"
+                        : "New Standalone Campus Event"}
+                  </span>
+                  <span className="font-mono text-[11px] uppercase tracking-[0.16em] text-muted tabular-nums">
+                    Total Seats · {sumDraftCapacity(draft.tiers)}
+                  </span>
                 </div>
-                <div>
-                  <label
-                    htmlFor="when"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    Date &amp; Time
-                  </label>
-                  <input
-                    id="when"
-                    type="datetime-local"
-                    value={draft.event_date}
-                    onChange={(event) => setDraft({ ...draft, event_date: event.target.value })}
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm text-fg focus:border-fg"
-                    required
-                  />
-                </div>
-              </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="venue"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    Venue Name
-                  </label>
-                  <input
-                    id="venue"
-                    value={draft.venue}
-                    onChange={(event) => setDraft({ ...draft, venue: event.target.value })}
-                    placeholder="e.g. Main Quadrangle, Turf Ground, Auditorium"
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-base text-fg placeholder:text-muted/60 focus:border-fg"
-                    required
-                    maxLength={200}
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="venue_url"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    Venue Map URL (Optional)
-                  </label>
-                  <input
-                    id="venue_url"
-                    type="url"
-                    value={draft.venue_url}
-                    onChange={(event) => setDraft({ ...draft, venue_url: event.target.value })}
-                    placeholder="https://maps.google.com/..."
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
-                  />
-                </div>
-              </div>
+                <div className="grid gap-5 p-6 md:p-8">
+                  {/* Event Structure Switcher */}
+                  <div>
+                    <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                      Event Structure
+                    </p>
+                    <div className="mt-2 grid gap-2.5 sm:grid-cols-3">
+                      {(
+                        [
+                          {
+                            value: "standalone",
+                            title: "Standalone Event",
+                            hint: "Single event · 1 QR per ticket",
+                          },
+                          {
+                            value: "fest",
+                            title: "Umbrella Fest",
+                            hint: "Parent fest + Main Gate Master QR",
+                          },
+                          {
+                            value: "sub_event",
+                            title: "Fest Sub-Event",
+                            hint: "Stacks onto student's Master QR",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const selected = draft.event_kind === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => applyDraftKind(setDraft, opt.value)}
+                            className={`rounded-card border p-3.5 text-left transition-colors ${
+                              selected
+                                ? "border-fg bg-fg text-bg"
+                                : "border-line bg-bg text-fg hover:border-fg"
+                            }`}
+                          >
+                            <p className="font-mono text-xs font-bold uppercase tracking-wider">
+                              {opt.title}
+                            </p>
+                            <p
+                              className={`mt-1 text-xs ${
+                                selected ? "text-bg/75" : "text-muted"
+                              }`}
+                            >
+                              {opt.hint}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-              <div className="grid gap-4 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label
-                    htmlFor="image_url"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    Poster Image URL (Optional)
-                  </label>
-                  <input
-                    id="image_url"
-                    type="url"
-                    value={draft.image_url}
-                    onChange={(event) => setDraft({ ...draft, image_url: event.target.value })}
-                    placeholder="https://images.unsplash.com/..."
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="max_tickets_per_user"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    {draft.event_kind === "standalone"
-                      ? "Max / Student (1–10)"
-                      : "Master QR Cap"}
-                  </label>
-                  <input
-                    id="max_tickets_per_user"
-                    type="number"
-                    min={1}
-                    max={10}
-                    disabled={draft.event_kind !== "standalone"}
-                    value={draft.event_kind === "standalone" ? draft.max_tickets_per_user : "1"}
-                    onChange={(event) =>
-                      setDraft({ ...draft, max_tickets_per_user: event.target.value })
-                    }
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm tabular-nums text-fg focus:border-fg disabled:opacity-60"
-                    required
-                  />
-                </div>
-              </div>
+                  {/* Parent Umbrella Fest Picker (Sub-Events Only) */}
+                  {draft.event_kind === "sub_event" ? (
+                    <div className="rounded-card border border-fg bg-bg p-4 space-y-2.5">
+                      <label
+                        htmlFor="parent-fest"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-fg"
+                      >
+                        Parent Umbrella Fest
+                      </label>
+                      {managedFests.length === 0 ? (
+                        <p className="font-mono text-xs text-accent">
+                          Publish an Umbrella Fest first (e.g. Systematic Chaos), then attach
+                          sub-events to it here.
+                        </p>
+                      ) : (
+                        <>
+                          <select
+                            id="parent-fest"
+                            value={draft.parent_event_id}
+                            onChange={(e) =>
+                              setDraft({ ...draft, parent_event_id: e.target.value })
+                            }
+                            required
+                            className="h-11 w-full rounded-card border border-line bg-surface px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
+                          >
+                            <option value="">Select parent Umbrella Fest…</option>
+                            {managedFests.map((fest) => (
+                              <option key={fest.id} value={fest.id}>
+                                {fest.title}
+                                {fest.committee_name ? ` · ${fest.committee_name}` : ""}
+                              </option>
+                            ))}
+                          </select>
+                          <p className="font-mono text-[11px] text-muted">
+                            Inherited Committee:{" "}
+                            <strong className="text-fg">
+                              {selectedCreateParent?.committee_name ??
+                                "None (Planner-only scanning)"}
+                            </strong>{" "}
+                            · Students automatically receive a free Main Gate Pass on their Master
+                            QR.
+                          </p>
+                        </>
+                      )}
+                    </div>
+                  ) : null}
 
-              {/* Discovery Category Tags */}
-              {renderTagSelector(
-                draft.category_tags,
-                setDraft,
-                createTagInput,
-                setCreateTagInput,
-                "create-category-tags"
-              )}
-
-              {/* Team Formation Settings (Standalone & Sub-Events) */}
-              {draft.event_kind !== "fest" ? (
-                <div className="rounded-card border border-line bg-bg p-4">
-                  <div className="grid gap-4 sm:grid-cols-3 sm:items-end">
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <label
-                        htmlFor="team-mode"
-                        className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                        htmlFor="title"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
                       >
-                        <Users className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
-                        Participation Mode
+                        {draft.event_kind === "fest"
+                          ? "Fest Title"
+                          : draft.event_kind === "sub_event"
+                            ? "Sub-Event Title"
+                            : "Event Title"}
                       </label>
-                      <select
-                        id="team-mode"
-                        value={draft.team_mode}
-                        onChange={(e) =>
-                          setDraft({ ...draft, team_mode: e.target.value as TeamMode })
+                      <input
+                        id="title"
+                        value={draft.title}
+                        onChange={(event) => setDraft({ ...draft, title: event.target.value })}
+                        placeholder={
+                          draft.event_kind === "fest"
+                            ? "e.g. Systematic Chaos 2027"
+                            : draft.event_kind === "sub_event"
+                              ? "e.g. Football, Track & Traverse, Neon Nexus"
+                              : "e.g. Annual Tech Symposium"
                         }
-                        className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-xs font-semibold text-fg focus:border-fg"
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-base text-fg placeholder:text-muted/60 focus:border-fg"
+                        required
+                        maxLength={200}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="when"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
                       >
-                        <option value="solo">Solo / Individual</option>
-                        <option value="team">Team Required (Players Enter Team Name)</option>
-                      </select>
+                        Date &amp; Time
+                      </label>
+                      <input
+                        id="when"
+                        type="datetime-local"
+                        value={draft.event_date}
+                        onChange={(event) => setDraft({ ...draft, event_date: event.target.value })}
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm text-fg focus:border-fg"
+                        required
+                      />
                     </div>
+                  </div>
 
-                    {draft.team_mode === "team" ? (
-                      <>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="venue"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                      >
+                        Venue Name
+                      </label>
+                      <input
+                        id="venue"
+                        value={draft.venue}
+                        onChange={(event) => setDraft({ ...draft, venue: event.target.value })}
+                        placeholder="e.g. Main Quadrangle, Turf Ground, Auditorium"
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-base text-fg placeholder:text-muted/60 focus:border-fg"
+                        required
+                        maxLength={200}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="venue_url"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                      >
+                        Venue Map URL (Optional)
+                      </label>
+                      <input
+                        id="venue_url"
+                        type="url"
+                        value={draft.venue_url}
+                        onChange={(event) => setDraft({ ...draft, venue_url: event.target.value })}
+                        placeholder="https://maps.google.com/..."
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="sm:col-span-2">
+                      <label
+                        htmlFor="image_url"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                      >
+                        Poster Image URL (Optional)
+                      </label>
+                      <input
+                        id="image_url"
+                        type="url"
+                        value={draft.image_url}
+                        onChange={(event) => setDraft({ ...draft, image_url: event.target.value })}
+                        placeholder="https://images.unsplash.com/..."
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="max_tickets_per_user"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                      >
+                        {draft.event_kind === "standalone"
+                          ? "Max / Student (1–10)"
+                          : "Master QR Cap"}
+                      </label>
+                      <input
+                        id="max_tickets_per_user"
+                        type="number"
+                        min={1}
+                        max={10}
+                        disabled={draft.event_kind !== "standalone"}
+                        value={draft.event_kind === "standalone" ? draft.max_tickets_per_user : "1"}
+                        onChange={(event) =>
+                          setDraft({ ...draft, max_tickets_per_user: event.target.value })
+                        }
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-sm tabular-nums text-fg focus:border-fg disabled:opacity-60"
+                        required
+                      />
+                    </div>
+                  </div>
+
+                  {/* Discovery Category Tags */}
+                  {renderTagSelector(
+                    draft.category_tags,
+                    setDraft,
+                    createTagInput,
+                    setCreateTagInput,
+                    "create-category-tags"
+                  )}
+
+                  {/* Team Formation Settings (Standalone & Sub-Events) */}
+                  {draft.event_kind !== "fest" ? (
+                    <div className="rounded-card border border-line bg-bg p-4">
+                      <div className="grid gap-4 sm:grid-cols-3 sm:items-end">
                         <div>
                           <label
-                            htmlFor="team-min"
-                            className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                            htmlFor="team-mode"
+                            className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
                           >
-                            Min Players (2–30)
+                            <Users className="h-3.5 w-3.5 text-fg" strokeWidth={1.75} />
+                            Participation Mode
                           </label>
-                          <input
-                            id="team-min"
-                            type="number"
-                            min={2}
-                            max={30}
-                            value={draft.team_min_size}
+                          <select
+                            id="team-mode"
+                            value={draft.team_mode}
                             onChange={(e) =>
-                              setDraft({ ...draft, team_min_size: e.target.value })
+                              setDraft({ ...draft, team_mode: e.target.value as TeamMode })
                             }
-                            className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="team-max"
-                            className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                            className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-xs font-semibold text-fg focus:border-fg"
                           >
-                            Max Players (2–30)
-                          </label>
-                          <input
-                            id="team-max"
-                            type="number"
-                            min={2}
-                            max={30}
-                            value={draft.team_max_size}
-                            onChange={(e) =>
-                              setDraft({ ...draft, team_max_size: e.target.value })
-                            }
-                            className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
-                          />
+                            <option value="solo">Solo / Individual</option>
+                            <option value="team">Team Required (Players Enter Team Name)</option>
+                          </select>
                         </div>
-                      </>
-                    ) : (
-                      <p className="text-xs text-muted sm:col-span-2">
-                        Switch to Team Required for Football, Valorant, or Duo/Trio events so each
-                        teammate enters their shared team name on booking.
-                      </p>
-                    )}
-                  </div>
-                </div>
-              ) : null}
 
-              {/* 3NF Ticket Tiers Editor */}
-              <div className="border-t border-dashed border-line pt-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-fg">
-                      <Ticket className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                      Ticket Tiers ({draft.tiers.length}/10)
-                    </p>
-                    <p className="mt-0.5 text-xs text-muted">
-                      {draft.event_kind === "fest"
-                        ? "Keep a ₹0 Main Gate Pass tier so sub-event bookings auto-attach gate access."
-                        : "Each tier has its own price and concurrency-locked seat pool."}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={draft.tiers.length >= 10}
-                    onClick={() => addDraftTier(setDraft)}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:bg-fg hover:text-bg disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
-                    Add Tier
-                  </button>
-                </div>
-
-                <div className="mt-3 space-y-2.5">
-                  {draft.tiers.map((tier, index) => (
-                    <div
-                      key={index}
-                      className="grid gap-3 rounded-card border border-line bg-bg p-3.5 sm:grid-cols-12 sm:items-end"
-                    >
-                      <div className="sm:col-span-5">
-                        <label
-                          htmlFor={`tier-name-${index}`}
-                          className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
-                        >
-                          Tier Name
-                        </label>
-                        <input
-                          id={`tier-name-${index}`}
-                          value={tier.name}
-                          onChange={(e) => updateDraftTier(setDraft, index, { name: e.target.value })}
-                          placeholder="e.g. Main Gate Pass, Early Bird, Player Entry"
-                          maxLength={80}
-                          required
-                          className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 text-sm text-fg focus:border-fg"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-3">
-                        <label
-                          htmlFor={`tier-price-${index}`}
-                          className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
-                        >
-                          Price (₹ · 0 = Free)
-                        </label>
-                        <input
-                          id={`tier-price-${index}`}
-                          type="number"
-                          min={0}
-                          max={100000}
-                          step="0.01"
-                          value={tier.price}
-                          onChange={(e) =>
-                            updateDraftTier(setDraft, index, { price: e.target.value })
-                          }
-                          required
-                          className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-3">
-                        <label
-                          htmlFor={`tier-cap-${index}`}
-                          className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
-                        >
-                          Seats
-                        </label>
-                        <input
-                          id={`tier-cap-${index}`}
-                          type="number"
-                          min={1}
-                          max={10000}
-                          value={tier.capacity}
-                          onChange={(e) =>
-                            updateDraftTier(setDraft, index, { capacity: e.target.value })
-                          }
-                          required
-                          className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
-                        />
-                      </div>
-
-                      <div className="flex justify-end sm:col-span-1">
-                        <button
-                          type="button"
-                          disabled={draft.tiers.length <= 1}
-                          onClick={() => removeDraftTier(setDraft, index)}
-                          aria-label={`Remove ${tier.name || "tier"}`}
-                          className="inline-flex h-10 w-10 items-center justify-center rounded-card border border-line bg-surface text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-35"
-                        >
-                          <Trash2 className="h-4 w-4" strokeWidth={1.75} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {committees.length > 0 && draft.event_kind !== "sub_event" ? (
-                <div>
-                  <label
-                    htmlFor="event-committee"
-                    className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                  >
-                    Linked Committee (Enables Committee Gate Scanning)
-                  </label>
-                  <select
-                    id="event-committee"
-                    value={draft.committee_id}
-                    onChange={(event) => setDraft({ ...draft, committee_id: event.target.value })}
-                    className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
-                  >
-                    <option value="">No Committee (Planner-only scanning)</option>
-                    {committees.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({c.academic_year})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : null}
-
-              <div>
-                <label
-                  htmlFor="description"
-                  className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
-                >
-                  Description
-                </label>
-                <textarea
-                  id="description"
-                  value={draft.description}
-                  onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-                  placeholder="Agenda, entry guidelines, or competition rules…"
-                  className="mt-2 min-h-24 w-full rounded-card border border-line bg-bg px-3.5 py-3 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
-                  maxLength={4000}
-                />
-              </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="submit"
-                  disabled={
-                    pending === "create" ||
-                    (draft.event_kind === "sub_event" && managedFests.length === 0)
-                  }
-                  className="inline-flex h-12 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-[0.18em] text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
-                >
-                  {pending === "create"
-                    ? "Publishing…"
-                    : draft.event_kind === "fest"
-                      ? "Publish Umbrella Fest"
-                      : draft.event_kind === "sub_event"
-                        ? "Publish Sub-Event"
-                        : "Publish Event"}
-                  {pending !== "create" ? (
-                    <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
-                  ) : null}
-                </button>
-              </div>
-            </div>
-          </form>
-
-          {/* Published Events Feed (Umbrella Fests with Nested Sub-Events + Standalone) */}
-          <div className="space-y-10">
-            <div className="flex items-baseline justify-between border-b border-line pb-3">
-              <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
-                Published schedule
-              </h2>
-              <span className="font-mono text-xs uppercase tracking-widest text-muted tabular-nums">
-                {events.length} {events.length === 1 ? "Event" : "Events"}
-              </span>
-            </div>
-
-            {events.length === 0 ? (
-              <div className="border border-dashed border-line bg-surface p-8 rounded-card text-sm text-muted">
-                Nothing published yet. Create your first campus event or Umbrella Fest above.
-              </div>
-            ) : (
-              <div className="space-y-10">
-                {festGroups.length > 0 ? (
-                  <div className="space-y-8">
-                    {festGroups.map(({ fest, subEvents }) => (
-                      <div key={fest.id} className="space-y-4">
-                        {renderEventItem(fest)}
-
-                        {subEvents.length > 0 ? (
-                          <div className="ml-3 space-y-4 border-l-2 border-dashed border-fg pl-4 sm:ml-6 sm:pl-6">
-                            <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
-                              Sub-Events under {fest.title} ({subEvents.length})
-                            </p>
-                            <ul className="grid gap-4">
-                              {subEvents.map((sub) => (
-                                <li key={sub.id}>{renderEventItem(sub)}</li>
-                              ))}
-                            </ul>
-                          </div>
+                        {draft.team_mode === "team" ? (
+                          <>
+                            <div>
+                              <label
+                                htmlFor="team-min"
+                                className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                              >
+                                Min Players (2–30)
+                              </label>
+                              <input
+                                id="team-min"
+                                type="number"
+                                min={2}
+                                max={30}
+                                value={draft.team_min_size}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, team_min_size: e.target.value })
+                                }
+                                className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="team-max"
+                                className="block font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-muted"
+                              >
+                                Max Players (2–30)
+                              </label>
+                              <input
+                                id="team-max"
+                                type="number"
+                                min={2}
+                                max={30}
+                                value={draft.team_max_size}
+                                onChange={(e) =>
+                                  setDraft({ ...draft, team_max_size: e.target.value })
+                                }
+                                className="mt-1.5 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
+                              />
+                            </div>
+                          </>
                         ) : (
-                          <p className="ml-4 border-l-2 border-dashed border-line pl-4 font-mono text-xs text-muted">
-                            No sub-events attached yet. Click &quot;Add Sub-Event&quot; above to
-                            add competitions under {fest.title}.
+                          <p className="text-xs text-muted sm:col-span-2">
+                            Switch to Team Required for Football, Valorant, or Duo/Trio events so
+                            each teammate enters their shared team name on booking.
                           </p>
                         )}
                       </div>
-                    ))}
-                  </div>
-                ) : null}
+                    </div>
+                  ) : null}
 
-                {standaloneEvents.length > 0 ? (
-                  <div className="space-y-4">
-                    {festGroups.length > 0 ? (
-                      <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
-                        Standalone Events ({standaloneEvents.length})
-                      </p>
-                    ) : null}
-                    <ul className="grid gap-5">
-                      {standaloneEvents.map((ev) => (
-                        <li key={ev.id}>{renderEventItem(ev)}</li>
+                  {/* 3NF Ticket Tiers Editor */}
+                  <div className="border-t border-dashed border-line pt-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-fg">
+                          <Ticket className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                          Ticket Tiers ({draft.tiers.length}/10)
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted">
+                          {draft.event_kind === "fest"
+                            ? "Keep a ₹0 Main Gate Pass tier so sub-event bookings auto-attach gate access."
+                            : "Each tier has its own price and concurrency-locked seat pool."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={draft.tiers.length >= 10}
+                        onClick={() => addDraftTier(setDraft)}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-card border border-fg bg-bg px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-fg transition-colors hover:bg-fg hover:text-bg disabled:opacity-40"
+                      >
+                        <Plus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        Add Tier
+                      </button>
+                    </div>
+
+                    <div className="mt-3 space-y-2.5">
+                      {draft.tiers.map((tier, index) => (
+                        <div
+                          key={index}
+                          className="grid gap-3 rounded-card border border-line bg-bg p-3.5 sm:grid-cols-12 sm:items-end"
+                        >
+                          <div className="sm:col-span-5">
+                            <label
+                              htmlFor={`tier-name-${index}`}
+                              className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
+                            >
+                              Tier Name
+                            </label>
+                            <input
+                              id={`tier-name-${index}`}
+                              value={tier.name}
+                              onChange={(e) =>
+                                updateDraftTier(setDraft, index, { name: e.target.value })
+                              }
+                              placeholder="e.g. Main Gate Pass, Early Bird, Player Entry"
+                              maxLength={80}
+                              required
+                              className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 text-sm text-fg focus:border-fg"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label
+                              htmlFor={`tier-price-${index}`}
+                              className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
+                            >
+                              Price (₹ · 0 = Free)
+                            </label>
+                            <input
+                              id={`tier-price-${index}`}
+                              type="number"
+                              min={0}
+                              max={100000}
+                              step="0.01"
+                              value={tier.price}
+                              onChange={(e) =>
+                                updateDraftTier(setDraft, index, { price: e.target.value })
+                              }
+                              required
+                              className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-3">
+                            <label
+                              htmlFor={`tier-cap-${index}`}
+                              className="block font-mono text-[10px] uppercase tracking-[0.16em] text-muted"
+                            >
+                              Seats
+                            </label>
+                            <input
+                              id={`tier-cap-${index}`}
+                              type="number"
+                              min={1}
+                              max={10000}
+                              value={tier.capacity}
+                              onChange={(e) =>
+                                updateDraftTier(setDraft, index, { capacity: e.target.value })
+                              }
+                              required
+                              className="mt-1 h-10 w-full rounded-card border border-line bg-surface px-3 font-mono text-sm tabular-nums text-fg focus:border-fg"
+                            />
+                          </div>
+
+                          <div className="flex justify-end sm:col-span-1">
+                            <button
+                              type="button"
+                              disabled={draft.tiers.length <= 1}
+                              onClick={() => removeDraftTier(setDraft, index)}
+                              aria-label={`Remove ${tier.name || "tier"}`}
+                              className="inline-flex h-10 w-10 items-center justify-center rounded-card border border-line bg-surface text-muted transition-colors hover:border-accent hover:text-accent disabled:opacity-35"
+                            >
+                              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                          </div>
+                        </div>
                       ))}
-                    </ul>
+                    </div>
+                  </div>
+
+                  {committees.length > 0 && draft.event_kind !== "sub_event" ? (
+                    <div>
+                      <label
+                        htmlFor="event-committee"
+                        className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                      >
+                        Linked Committee (Enables Committee Gate Scanning)
+                      </label>
+                      <select
+                        id="event-committee"
+                        value={draft.committee_id}
+                        onChange={(event) =>
+                          setDraft({ ...draft, committee_id: event.target.value })
+                        }
+                        className="mt-2 h-11 w-full rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-semibold text-fg focus:border-fg"
+                      >
+                        <option value="">No Committee (Planner-only scanning)</option>
+                        {committees.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} ({c.academic_year})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <label
+                      htmlFor="description"
+                      className="block font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-muted"
+                    >
+                      Description
+                    </label>
+                    <textarea
+                      id="description"
+                      value={draft.description}
+                      onChange={(event) => setDraft({ ...draft, description: event.target.value })}
+                      placeholder="Agenda, entry guidelines, or competition rules…"
+                      className="mt-2 min-h-24 w-full rounded-card border border-line bg-bg px-3.5 py-3 text-sm text-fg placeholder:text-muted/60 focus:border-fg"
+                      maxLength={4000}
+                    />
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        pending === "create" ||
+                        (draft.event_kind === "sub_event" && managedFests.length === 0)
+                      }
+                      className="inline-flex h-12 items-center gap-2 rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-[0.18em] text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                    >
+                      {pending === "create"
+                        ? "Publishing…"
+                        : draft.event_kind === "fest"
+                          ? "Publish Umbrella Fest"
+                          : draft.event_kind === "sub_event"
+                            ? "Publish Sub-Event"
+                            : "Publish Event"}
+                      {pending !== "create" ? (
+                        <ArrowUpRight className="h-4 w-4" strokeWidth={1.75} />
+                      ) : null}
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Published Events Feed (Umbrella Fests with Nested Sub-Events + Standalone) */}
+              <div className="space-y-10">
+                <div className="flex items-baseline justify-between border-b border-line pb-3">
+                  <h2 className="font-display text-2xl font-bold tracking-tight text-fg md:text-3xl">
+                    Published schedule
+                  </h2>
+                  <span className="font-mono text-xs uppercase tracking-widest text-muted tabular-nums">
+                    {events.length} {events.length === 1 ? "Event" : "Events"}
+                  </span>
+                </div>
+
+                {events.length === 0 ? (
+                  <div className="border border-dashed border-line bg-surface p-8 rounded-card text-sm text-muted">
+                    Nothing published yet. Create your first campus event or Umbrella Fest above.
+                  </div>
+                ) : (
+                  <div className="space-y-10">
+                    {festGroups.length > 0 ? (
+                      <div className="space-y-8">
+                        {festGroups.map(({ fest, subEvents }) => (
+                          <div key={fest.id} className="space-y-4">
+                            {renderEventItem(fest)}
+
+                            {subEvents.length > 0 ? (
+                              <div className="ml-3 space-y-4 border-l-2 border-dashed border-fg pl-4 sm:ml-6 sm:pl-6">
+                                <p className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-muted">
+                                  Sub-Events under {fest.title} ({subEvents.length})
+                                </p>
+                                <ul className="grid gap-4">
+                                  {subEvents.map((sub) => (
+                                    <li key={sub.id}>{renderEventItem(sub)}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            ) : (
+                              <p className="ml-4 border-l-2 border-dashed border-line pl-4 font-mono text-xs text-muted">
+                                No sub-events attached yet. Click &quot;Add Sub-Event&quot; above
+                                to add competitions under {fest.title}.
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {standaloneEvents.length > 0 ? (
+                      <div className="space-y-4">
+                        {festGroups.length > 0 ? (
+                          <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
+                            Standalone Events ({standaloneEvents.length})
+                          </p>
+                        ) : null}
+                        <ul className="grid gap-5">
+                          {standaloneEvents.map((ev) => (
+                            <li key={ev.id}>{renderEventItem(ev)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {orphanSubEvents.length > 0 ? (
+                      <ul className="grid gap-5">
+                        {orphanSubEvents.map((ev) => (
+                          <li key={ev.id}>{renderEventItem(ev)}</li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Manual Code Check Desk */}
+              <form
+                onSubmit={scan}
+                className="border border-fg bg-surface p-6 rounded-card shadow-[4px_4px_0px_var(--fg)] md:p-8"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
+                  <div>
+                    <h2 className="font-display text-2xl font-bold tracking-tight text-fg">
+                      Quick code verify
+                    </h2>
+                    <p className="mt-1 text-sm text-muted">
+                      Validate standalone codes here, or open the Checkpoint Door Scanner for
+                      Umbrella Fest Master QRs and camera check-ins.
+                    </p>
+                  </div>
+                  <Link
+                    href="/scan"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-card border border-fg bg-bg px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
+                  >
+                    <ScanLine className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
+                    Checkpoint Scanner
+                  </Link>
+                </div>
+
+                <div className="mt-5 flex flex-col gap-3 sm:flex-row">
+                  <input
+                    id="code"
+                    value={scanCode}
+                    onChange={(event) => setScanCode(event.target.value.toUpperCase())}
+                    placeholder="Enter standalone pass code…"
+                    className="h-11 flex-1 rounded-card border border-line bg-bg px-4 font-mono text-sm uppercase tracking-widest text-fg placeholder:normal-case placeholder:tracking-normal placeholder:text-muted/60 focus:border-fg"
+                    required
+                    maxLength={64}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="submit"
+                    disabled={pending === "scan"}
+                    className="inline-flex h-11 items-center justify-center rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
+                  >
+                    {pending === "scan" ? "Checking…" : "Validate"}
+                  </button>
+                </div>
+
+                {scanResult ? (
+                  <div
+                    role="status"
+                    className={`mt-4 flex items-center gap-2.5 rounded-card border px-4 py-3 font-mono text-xs font-bold ${
+                      scanResult.already_scanned
+                        ? "border-accent text-accent"
+                        : "border-stamp text-stamp"
+                    }`}
+                  >
+                    {scanResult.already_scanned ? (
+                      <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+                    )}
+                    <span>
+                      {scanResult.ticket.title}
+                      {scanResult.ticket.tier_name ? ` (${scanResult.ticket.tier_name})` : ""} ·{" "}
+                      {scanResult.ticket.ticket_code} ·{" "}
+                      {scanResult.already_scanned ? "ALREADY SCANNED" : "ADMITTED"}
+                    </span>
                   </div>
                 ) : null}
-
-                {orphanSubEvents.length > 0 ? (
-                  <ul className="grid gap-5">
-                    {orphanSubEvents.map((ev) => (
-                      <li key={ev.id}>{renderEventItem(ev)}</li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            )}
-          </div>
-
-          {/* Quick Manual Code Check Desk */}
-          <form
-            onSubmit={scan}
-            className="border border-fg bg-surface p-6 rounded-card shadow-[4px_4px_0px_var(--fg)] md:p-8"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-line pb-4">
-              <div>
-                <h2 className="font-display text-2xl font-bold tracking-tight text-fg">
-                  Quick code verify
-                </h2>
-                <p className="mt-1 text-sm text-muted">
-                  Validate standalone codes here, or open the Checkpoint Door Scanner for Umbrella
-                  Fest Master QRs and camera check-ins.
-                </p>
-              </div>
-              <Link
-                href="/scan"
-                className="inline-flex h-10 items-center gap-1.5 rounded-card border border-fg bg-bg px-4 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:bg-fg hover:text-bg"
-              >
-                <ScanLine className="h-3.5 w-3.5 text-accent" strokeWidth={1.75} />
-                Checkpoint Scanner
-              </Link>
-            </div>
-
-            <div className="mt-5 flex flex-col gap-3 sm:flex-row">
-              <input
-                id="code"
-                value={scanCode}
-                onChange={(event) => setScanCode(event.target.value.toUpperCase())}
-                placeholder="Enter standalone pass code…"
-                className="h-11 flex-1 rounded-card border border-line bg-bg px-4 font-mono text-sm uppercase tracking-widest text-fg placeholder:normal-case placeholder:tracking-normal placeholder:text-muted/60 focus:border-fg"
-                required
-                maxLength={64}
-                autoComplete="off"
-              />
-              <button
-                type="submit"
-                disabled={pending === "scan"}
-                className="inline-flex h-11 items-center justify-center rounded-card border border-fg bg-accent px-6 font-mono text-xs font-bold uppercase tracking-wider text-accent-fg shadow-[3px_3px_0px_var(--fg)] transition-transform active:translate-x-[2px] active:translate-y-[2px] active:shadow-none disabled:opacity-60"
-              >
-                {pending === "scan" ? "Checking…" : "Validate"}
-              </button>
-            </div>
-
-            {scanResult ? (
-              <div
-                role="status"
-                className={`mt-4 flex items-center gap-2.5 rounded-card border px-4 py-3 font-mono text-xs font-bold ${
-                  scanResult.already_scanned
-                    ? "border-accent text-accent"
-                    : "border-stamp text-stamp"
-                }`}
-              >
-                {scanResult.already_scanned ? (
-                  <ShieldAlert className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                ) : (
-                  <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-                )}
-                <span>
-                  {scanResult.ticket.title}
-                  {scanResult.ticket.tier_name ? ` (${scanResult.ticket.tier_name})` : ""} ·{" "}
-                  {scanResult.ticket.ticket_code} ·{" "}
-                  {scanResult.already_scanned ? "ALREADY SCANNED" : "ADMITTED"}
-                </span>
-              </div>
-            ) : null}
-          </form>
+              </form>
+            </>
+          )}
         </div>
       ) : null}
     </section>
