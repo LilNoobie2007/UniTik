@@ -32,3 +32,5 @@ __pycache__/
 Thumbs.db
 *.swp
 *.tsbuildinfo
+
+.next/
