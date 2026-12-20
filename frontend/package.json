@@ -4,8 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -H 0.0.0.0",
-    "dev:all": "node scripts/banner.mjs && concurrently --pad-prefix -p \"[{time}] {name} |\" -t \"hh:mm:ss a\" -n \"WEB,ENGINE\" -c \"cyan.bold,yellow.bold\" \"next dev\" \"python -u ../microservices/engine/app.py\"",
-    "build": "next build",
+    "dev:all": "node scripts/banner.mjs && concurrently --pad-prefix -p \"[{time}] {name} |\" -t \"hh:mm:ss a\" -n \"WEB,ENGINE,RADAR\" -c \"cyan.bold,yellow.bold,magenta.bold\" \"next dev\" \"python -u ../microservices/engine/app.py\" \"go -C ../microservices/radar run .\"",
     "lint": "next lint",
     "dev:backend": "php -S localhost:8080 -t ../backend",
     "both": "concurrently -c \"cyan,magenta\" \"npm run dev\" \"npm run dev:backend\""

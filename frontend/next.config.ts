@@ -25,6 +25,10 @@ const nextConfig: NextConfig = {
         source: "/api/:path*",
         destination: "http://127.0.0.1/UniTik/backend/:path*",
       },
+      {
+        source: "/radar/:path*",
+        destination: "http://127.0.0.1:8002/:path*",
+      },
     ];
   },
 };
