@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE, ApiError, api } from "../lib/api";
+import { MlInsightsAndRiskPanel } from "./MlInsightsAndRiskPanel";
 
 type AnalyticsEventOption = {
   id: string;
@@ -245,6 +246,7 @@ export function EventAnalyticsPanel() {
   const [data, setData] = useState<AnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshTick, setRefreshTick] = useState(0);
   const [exportingCsv, setExportingCsv] = useState(false);
   const [error, setError] = useState("");
 
@@ -543,7 +545,10 @@ export function EventAnalyticsPanel() {
           <button
             type="button"
             disabled={refreshing || loading}
-            onClick={() => void loadAnalytics(true)}
+            onClick={() => {
+              setRefreshTick((t) => t + 1);
+              void loadAnalytics(true);
+            }}
             className="inline-flex h-10 items-center gap-1.5 rounded-card border border-line bg-bg px-3.5 font-mono text-xs font-bold uppercase tracking-wider text-fg hover:border-fg disabled:opacity-50"
           >
             <RefreshCw
@@ -845,6 +850,12 @@ export function EventAnalyticsPanel() {
               )}
             </div>
           </div>
+
+          {/* Python ML Turnout Forecast, Surge Pricing & Fraud Risk Watchlist */}
+          <MlInsightsAndRiskPanel
+            selectedEventId={selectedEventId}
+            refreshTick={refreshTick}
+          />
 
           {/* Attendee Roster & FIFO Waitlist Queue Table */}
           <div className="rounded-card border border-fg bg-surface p-5 shadow-[4px_4px_0px_var(--fg)] sm:p-6">

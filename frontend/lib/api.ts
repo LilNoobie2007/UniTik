@@ -5,6 +5,8 @@
  * for session auth and in-memory synchronizer CSRF tokens for mutations.
  */
 
+import { getDeviceFingerprint } from "./device-fingerprint";
+
 const RAW_API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
 export const API_BASE = (
   RAW_API_BASE && RAW_API_BASE !== "" ? RAW_API_BASE : "/api"
@@ -124,6 +126,10 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (isMutation && csrfToken !== null && !headers.has("X-CSRF-Token")) {
     headers.set("X-CSRF-Token", csrfToken);
+  }
+
+  if (normalized === "/tickets/book.php" && !headers.has("X-Device-Fingerprint")) {
+    headers.set("X-Device-Fingerprint", getDeviceFingerprint());
   }
 
   const response = await fetch(endpoint(normalized), {

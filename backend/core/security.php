@@ -23,7 +23,7 @@ function unitik_apply_cors(): void
     header('Vary: Origin');
     header('Access-Control-Allow-Credentials: true');
     header('Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Requested-With, X-CSRF-Token');
+    header('Access-Control-Allow-Headers: Content-Type, Accept, Authorization, X-Requested-With, X-CSRF-Token, X-Device-Fingerprint');
     header('Access-Control-Expose-Headers: X-CSRF-Token, Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining');
     header('Access-Control-Max-Age: 86400');
 }
