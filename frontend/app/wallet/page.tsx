@@ -38,7 +38,7 @@ import {
   WalletWaitlistSection,
   type WaitlistItem,
 } from "../../components/WalletWaitlistSection";
-import { ApiError, api } from "../../lib/api";
+import { API_BASE, ApiError, api } from "../../lib/api";
 import { useAuth } from "../../lib/auth-context";
 
 type CampusEvent = {
@@ -153,10 +153,6 @@ type NoticeBanner = {
   kind: "ok" | "warn";
   text: string;
 };
-
-const API_BASE = (
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost/UniTik/backend"
-).replace(/\/+$/, "");
 
 function failureMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;

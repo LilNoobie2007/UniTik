@@ -5,7 +5,10 @@
  * for session auth and in-memory synchronizer CSRF tokens for mutations.
  */
 
-export const API_BASE = "http://localhost/UniTik/backend";
+const RAW_API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+export const API_BASE = (
+  RAW_API_BASE && RAW_API_BASE !== "" ? RAW_API_BASE : "/api"
+).replace(/\/+$/, "");
 
 export type Role = "student" | "organizer" | "admin";
 

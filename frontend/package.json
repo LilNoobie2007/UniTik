@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "next dev -H 0.0.0.0",
     "dev:all": "node scripts/banner.mjs && concurrently --pad-prefix -p \"[{time}] {name} |\" -t \"hh:mm:ss a\" -n \"WEB,ENGINE\" -c \"cyan.bold,yellow.bold\" \"next dev\" \"python -u ../microservices/engine/app.py\"",
     "build": "next build",
     "lint": "next lint",
