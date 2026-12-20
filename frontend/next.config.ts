@@ -2,20 +2,23 @@ import os from "node:os";
 import type { NextConfig } from "next";
 
 function getLocalLanIps(): string[] {
-  const ips: string[] = [];
+  const ips = new Set<string>();
   for (const entries of Object.values(os.networkInterfaces())) {
     if (!entries) continue;
     for (const info of entries) {
       if (info.family === "IPv4" && !info.internal) {
-        ips.push(info.address);
+        ips.add(info.address);
       }
     }
   }
-  return ips;
+  return Array.from(ips);
 }
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: getLocalLanIps(),
+  turbopack: {
+    root: process.cwd(),
+  },
+  allowedDevOrigins: [...getLocalLanIps(), "*.trycloudflare.com"],
   async rewrites() {
     return [
       {
