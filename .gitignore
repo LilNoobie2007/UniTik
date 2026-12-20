@@ -34,3 +34,5 @@ Thumbs.db
 *.tsbuildinfo
 
 .next/
+
+node_modules/
