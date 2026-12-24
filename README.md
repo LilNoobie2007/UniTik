@@ -19,8 +19,8 @@ The Next.js client never communicates directly with the database. All identity i
 
 * **Frontend (`Next.js 16 / Turbopack`):** Renders the Editorial Ticket Stub UI, Committee OS org chart and onboarding flows, unified Umbrella Fest wallet cards, live analytics & CSV/PDF exports, Python ML & Fraud Risk Watchlist panels, stateless client device fingerprinting (`X-Device-Fingerprint`), and checkpoint-aware live camera QR scanning.
 * **Core BFF (`PHP 8.2 / PDO`):** Enforces zero-trust RBAC, CSRF tokens, sliding-window rate limiting, brute-force lockouts, HMAC-SHA256 QR signing, concurrency-safe `SELECT ... FOR UPDATE` seat bookings and fest entitlements on PostgreSQL, post-commit ML fraud scoring with graceful PHP fallback (`ml_client.php`), RFC-4180 formula-safe CSV exports, and PHPMailer SMTP delivery.
-* **Pass & ML Engine (`Python 3.11` on `:8001`):** Dual-purpose microservice handling high-DPI downloadable PNG ticket stub compositing via Pillow (`/render-pass`) alongside local, zero-API-cost Machine Learning pipelines (`/ml/fraud-score` using `scikit-learn` `IsolationForest` with pure-Python z-score fallback, `/ml/turnout-predict` for turnout & gate staffing forecasts, and `/ml/surge-pricing` for bounded `0.90x–1.50x` dynamic pricing guidance).
-* **Real-Time Radar, Chat & GPS Hub (`Go` on `:8002`):** High-concurrency Goroutine server handling lock-free atomic gate & booking telemetry (`/ingest`, `/metrics`), WebSocket rooms (`/ws`) and HTTP fallbacks (`/chat/history`, `/chat/send`) for Organizer/Committee/Venue chat and broadcast alerts, plus Haversine geofenced GPS attendance tracking (`/gps/ping`, `/gps/active`).
+* **Pass & ML Engine (`Python 3.11` on `:8001`):** Loosely coupled microservice with a slim HTTP dispatcher (`app.py`) delegating to the Pillow PNG compositor (`renderer.py`, `theme.py`, `helpers.py`) and an isolated `ml/` domain package (`/ml/fraud-score` using `scikit-learn` `IsolationForest` with pure-Python z-score fallback, `/ml/turnout-predict` for turnout & gate staffing forecasts, and `/ml/surge-pricing` for bounded `0.90x–1.50x` dynamic pricing guidance).
+* **Real-Time Radar, Chat & GPS Hub (`Go` on `:8002`):** High-concurrency Goroutine service refactored into loosely coupled `internal/` packages (`realtime`, `telemetry`, `chat`, `gps`, `transport`) wired via a 1-method `Broadcaster` interface in a slim `main.go` composition root. Handles lock-free atomic gate & booking telemetry (`/ingest`, `/metrics`), WebSocket rooms (`/ws`) and HTTP fallbacks (`/chat/history`, `/chat/send`) for Organizer/Committee/Venue chat and broadcast alerts, plus Haversine geofenced GPS attendance tracking (`/gps/ping`, `/gps/active`).
 * **Database & Migrations (`Supabase PostgreSQL` + `Supabase CLI`):** Managed schema versioned via ordered SQL migrations in `supabase/migrations/` (`0001`–`0008`), replacing manual SQL Editor edits.
 
 ---
@@ -60,7 +60,7 @@ The Next.js client never communicates directly with the database. All identity i
 | **Milestone 20** | Event discovery search bar, `category_tags` filtering, date sorting, and debounced `page_views` analytics tracking | ✔️ |
 | **Milestone 21** | Organizer live event analytics dashboard (`EventAnalyticsPanel`) with SVG conversion rings, tier revenue, 30-day velocity, and RFC-4180 CSV / print-ready PDF roster export | ✔️ |
 | **Milestone 22** | **Python ML & Fraud Risk Desk:** Supabase CLI migration workflow (`0001`–`0008`), stateless browser device fingerprinting (`X-Device-Fingerprint`), `scikit-learn` `IsolationForest` fraud scoring (`fraud_risk_score`, `fraud_flags`), predictive turnout & surge pricing (`ml_insights.php`), and Suspicious Booking Watchlist with device clustering & review workflow (`fraud_risk.php`) | ✔️ |
-| **Milestone 23** | **Offline Gate Queue & Go Real-Time Hub:** GoLang `:8002` WebSocket Chat/Broadcast Alerts + Haversine GPS hub wired into `npm run dev:all` *(Commit 1 complete)*; **next:** IndexedDB offline `/scan` sync queue, Web Audio/haptic feedback, and Live Ops Chat UI | 🔄 |
+| **Milestone 23** | **Offline Gate Queue & Go Real-Time Hub:** GoLang `:8002` WebSocket Chat/Broadcast Alerts + Haversine GPS hub wired into `npm run dev:all` & loosely coupled domain refactor of both `engine/` and `radar/` *(Commit 1 + refactor complete)*; **next:** IndexedDB offline `/scan` sync queue, Web Audio/haptic feedback, and Live Ops Chat UI | 🔄 |
 | **Milestone 24** | **Production Hardening & Deployment:** Vercel frontend deployment, production PHP-FPM/Nginx BFF, Supabase connection pooling, minor polish fixes (`favicon.svg`, isolated ML/risk refresh effects), and automated E2E tests | ❌ |
 
 ---
@@ -70,41 +70,68 @@ The Next.js client never communicates directly with the database. All identity i
 ```text
 UniTik/
 ├── backend/
-│   ├── admin/              # Super-admin user directory, role assignment, and Fraud Risk Watchlist API (`fraud_risk.php`)
-│   ├── applications/       # Organizer request pipeline and ID card processing
-│   ├── assets/             # System images and generated assets
-│   ├── committee/          # Committee OS CRUD, multi-dept VCPs, 7-day invites, schedules, geofencing, and college blacklisting
-│   ├── core/               # PDO DB connection, Security (CORS/Sessions/CSRF/Rate Limit), Python ML bridge (`ml_client.php`), OTP & PHPMailer
-│   ├── events/             # Event/Fest/Sub-Event CRUD, tier sync, live analytics (`analytics.php`), CSV export (`export_roster.php`), and ML insights (`ml_insights.php`)
-│   ├── tickets/            # Transactional Master QR booking + post-commit fraud scoring (`book.php`), cancellation/waitlist, SMTP delivery, PNG proxy & checkpoint scan
-│   └── uploads/            # Local storage for uploaded organizer ID cards
+│   ├── admin/                  # Super-admin user directory, role assignment, and Fraud Risk Watchlist API (`fraud_risk.php`)
+│   ├── applications/           # Organizer request pipeline and ID card processing
+│   ├── assets/                 # System images and generated assets
+│   ├── committee/              # Committee OS CRUD, multi-dept VCPs, 7-day invites, schedules, geofencing, and college blacklisting
+│   ├── core/                   # PDO DB connection, Security (CORS/Sessions/CSRF/Rate Limit), Python ML bridge (`ml_client.php`), OTP & PHPMailer
+│   ├── events/                 # Event/Fest/Sub-Event CRUD, tier sync, live analytics (`analytics.php`), CSV export (`export_roster.php`), and ML insights (`ml_insights.php`)
+│   ├── tickets/                # Transactional Master QR booking + post-commit fraud scoring (`book.php`), cancellation/waitlist, SMTP delivery, PNG proxy & checkpoint scan
+│   └── uploads/                # Local storage for uploaded organizer ID cards
 ├── docs/
-│   ├── diagrams/           # UML, ERD, and System Architecture Diagrams
-│   └── schema.sql          # Reference full DDL snapshot (superseded by `supabase/migrations/` for live pushes)
+│   ├── diagrams/               # UML, ERD, and System Architecture Diagrams
+│   └── schema.sql              # Reference full DDL snapshot (superseded by `supabase/migrations/` for live pushes)
 ├── frontend/
-│   ├── app/                # Next.js App Router (Editorial Ticket Stub UI)
-│   │   ├── admin/          # Super-admin approval queue, user directory, and Live Radar tab
-│   │   ├── apply/          # Student-to-organizer application form
-│   │   ├── committee/      # Committee OS Org Chart, department CRUD, schedules, blacklist, invite desk, and roster
-│   │   ├── dashboard/      # Account pass overview, first-login setup, college lock, OTP verification, and workspace links
-│   │   ├── events/         # Organizer Schedule Builder + Live Analytics, Python ML & Fraud Risk tab
-│   │   ├── invite/         # Single-use committee invitation preview, signup & role-upgrade route
-│   │   ├── login/          # Session sign-in and self-service OTP password reset flow
-│   │   ├── scan/           # Event-wise Scanner Hub and checkpoint-locked live camera/manual cryptographic gate scanner
-│   │   ├── signup/         # Student account registration with campus roll number & canonical college
-│   │   └── wallet/         # Grouped fest discovery, Master Fest QR cards, team booking, waitlist, email & PNG download
-│   ├── components/         # Shared UI (`Navbar`, `TicketEventCard`, `PasswordInput`, `CommitteeDiagram`, `EventDiscoveryBar`, `DepartmentSchedulesPanel`, `EventAnalyticsPanel`, `MlInsightsAndRiskPanel`)
-│   ├── lib/                # API fetch wrapper (`api.ts`), `AuthProvider` (`auth-context.tsx`), stateless device fingerprinting (`device-fingerprint.ts`), and logger
-│   ├── scripts/            # Styled 4-service local dev stack banner (`banner.mjs`)
-│   └── next.config.ts      # Pinned `turbopack.root`, LAN + `*.trycloudflare.com` dev origins, and `/api/*` + `/radar/*` proxy rewrites
+│   ├── app/                    # Next.js App Router (Editorial Ticket Stub UI)
+│   │   ├── admin/              # Super-admin approval queue, user directory, and Live Radar tab
+│   │   ├── apply/              # Student-to-organizer application form
+│   │   ├── committee/          # Committee OS Org Chart, department CRUD, schedules, blacklist, invite desk, and roster
+│   │   ├── dashboard/          # Account pass overview, first-login setup, college lock, OTP verification, and workspace links
+│   │   ├── events/             # Organizer Schedule Builder + Live Analytics, Python ML & Fraud Risk tab
+│   │   ├── invite/             # Single-use committee invitation preview, signup & role-upgrade route
+│   │   ├── login/              # Session sign-in and self-service OTP password reset flow
+│   │   ├── scan/               # Event-wise Scanner Hub and checkpoint-locked live camera/manual cryptographic gate scanner
+│   │   ├── signup/             # Student account registration with campus roll number & canonical college
+│   │   └── wallet/             # Grouped fest discovery, Master Fest QR cards, team booking, waitlist, email & PNG download
+│   ├── components/             # Shared UI (`Navbar`, `TicketEventCard`, `PasswordInput`, `CommitteeDiagram`, `EventDiscoveryBar`, `DepartmentSchedulesPanel`, `EventAnalyticsPanel`, `MlInsightsAndRiskPanel`)
+│   ├── lib/                    # API fetch wrapper (`api.ts`), `AuthProvider` (`auth-context.tsx`), stateless device fingerprinting (`device-fingerprint.ts`), and logger
+│   ├── scripts/                # Styled 4-service local dev stack banner (`banner.mjs`)
+│   └── next.config.ts          # Pinned `turbopack.root`, LAN + `*.trycloudflare.com` dev origins, and `/api/*` + `/radar/*` proxy rewrites
 ├── microservices/
-│   ├── engine/             # Python 3.11 + Pillow PNG compositor & `scikit-learn` ML service (`app.py`, `ml_service.py`, `renderer.py`, `theme.py`, `helpers.py`) (:8001)
-│   └── radar/              # GoLang WebSocket Chat/Alerts, Haversine GPS & lock-free atomic Gate Radar (`main.go`, `go.mod`, `go.sum`) (:8002)
+│   ├── engine/                 # Python 3.11 Pass & ML Microservice (:8001)
+│   │   ├── app.py              # Slim HTTP server & route dispatcher
+│   │   ├── renderer.py         # Pillow high-DPI PNG ticket stub compositor
+│   │   ├── theme.py            # Pass typography & color tokens
+│   │   ├── helpers.py          # QR & layout helpers for Pillow rendering
+│   │   ├── requirements.txt    # Python dependencies (`pillow`, `scikit-learn`, `numpy`)
+│   │   └── ml/                 # Loosely coupled ML domain package
+│   │       ├── __init__.py     # Public ML facade & backend detection (`ML_BACKEND`)
+│   │       ├── coerce.py       # Shared type-safe numeric & boolean coercers
+│   │       ├── fraud.py        # `IsolationForest` + z-score booking fraud scorer
+│   │       ├── turnout.py      # Weighted velocity turnout & gate staffing forecaster
+│   │       └── surge.py        # Bounded 0.90x–1.50x dynamic surge pricing engine
+│   └── radar/                  # GoLang Real-Time Chat, GPS & Gate Radar Microservice (:8002)
+│       ├── go.mod              # Module `unitik/radar`
+│       ├── go.sum              # Dependency checksums (`gorilla/websocket`)
+│       ├── main.go             # Composition root (~40 lines): wires dependencies & starts HTTP server
+│       └── internal/           # Loosely coupled domain & transport packages
+│           ├── realtime/
+│           │   └── hub.go      # WebSocket rooms, clients & read/write pumps (`Broadcaster`)
+│           ├── telemetry/
+│           │   └── service.go  # Lock-free atomic counters & 50-event ring buffer
+│           ├── chat/
+│           │   └── service.go  # Room history, message sequencing & broadcast alert rules
+│           ├── gps/
+│           │   └── service.go  # Haversine distance calculator & 15m TTL geofence presence store
+│           └── transport/
+│               ├── middleware.go # Origin allowlist, CORS wrapper & JSON response helper
+│               └── handlers.go   # Isolated `ServeMux` HTTP & WebSocket route handlers
 ├── supabase/
-│   ├── config.jsonc        # Supabase CLI project configuration
-│   └── migrations/         # Ordered versioned PostgreSQL migrations (`0001_base_schema.sql` → `0008_m22_fraud_ml.sql`)
-├── package.json            # Root dev tooling (`supabase` CLI)
-└── vendor/                 # PHP dependencies (PHPMailer, endroid/qr-code)
+│   ├── config.jsonc            # Supabase CLI project configuration
+│   └── migrations/             # Ordered versioned PostgreSQL migrations (`0001_base_schema.sql` → `0008_m22_fraud_ml.sql`)
+├── composer.json               # PHP dependency manifest (`phpmailer`, `endroid/qr-code`)
+├── package.json                # Root dev tooling (`supabase` CLI)
+└── vendor/                     # Installed PHP dependencies
 ```
 
 ---
@@ -114,7 +141,7 @@ UniTik/
 ### Prerequisites
 * **XAMPP** (Apache + PHP 8.2 with `pdo_pgsql` and `curl` enabled)
 * **Node.js 20+** & **npm**
-* **Python 3.11+** (`pip install pillow scikit-learn numpy` — `ml_service.py` also degrades cleanly to pure-Python stdlib if `scikit-learn` is absent)
+* **Python 3.11+** (`pip install -r microservices/engine/requirements.txt` + `scikit-learn numpy` — `ml/fraud.py` also degrades cleanly to pure-Python stdlib if `scikit-learn` is absent)
 * **Go 1.22+** (used for the `:8002` WebSocket Chat, GPS & Radar microservice)
 
 ### 1. Database & Supabase CLI Migrations
